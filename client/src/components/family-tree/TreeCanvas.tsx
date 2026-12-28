@@ -10,8 +10,15 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useSocket } from '../../contexts/SocketContext';
 import { api } from '../../lib/api';
 import { mediaUrl } from '../../lib/utils';
+import { useToast } from '../ui/Toast';
 
 const GEN_COLORS = ['#f97316', '#eab308', '#22c55e', '#3b82f6', '#8b5cf6', '#ec4899'];
+
+/** Lý do lỗi để hiện cho người dùng; lỗi mạng của fetch ("Failed to fetch") đổi sang tiếng Việt. */
+function errorDetail(err: unknown): string {
+  if (err instanceof TypeError) return 'không kết nối được máy chủ';
+  return err instanceof Error && err.message ? err.message : 'lỗi không xác định';
+}
 
 interface Transform { x: number; y: number; scale: number; }
 interface Popup { node: LaidOutNode; screenX: number; screenY: number; }
@@ -38,6 +45,7 @@ export function TreeCanvas({ nodes, edges, onRelationChanged, highlightUserId }:
   const { onlineUsers } = useSocket();
   const { callUser } = useCall();
   const { user } = useAuth();
+  const { showToast } = useToast();
   const navigate = useNavigate();
 
   const layout = useMemo(() => computeFamilyLayout(nodes, edges), [nodes, edges]);
@@ -219,7 +227,10 @@ export function TreeCanvas({ nodes, edges, onRelationChanged, highlightUserId }:
     try {
       const conv = await api.post<{ id: string }>('/conversations', { type: 'direct', memberIds: [node.user_id] });
       navigate(`/chat?conv=${conv.id}`);
-    } catch { /* ignore */ }
+    } catch (err) {
+      console.error('[TreeCanvas] Không mở được cuộc trò chuyện', err);
+      showToast(`Không mở được cuộc trò chuyện với ${node.name}: ${errorDetail(err)}`, 'error');
+    }
   };
 
   const handleCall = async (userId: string, type: 'audio' | 'video') => {
@@ -227,7 +238,10 @@ export function TreeCanvas({ nodes, edges, onRelationChanged, highlightUserId }:
     try {
       const conv = await api.post<{ id: string }>('/conversations', { type: 'direct', memberIds: [userId] });
       callUser(userId, conv.id, type);
-    } catch { /* ignore */ }
+    } catch (err) {
+      console.error('[TreeCanvas] Không bắt đầu được cuộc gọi', err);
+      showToast(`Không bắt đầu được cuộc gọi: ${errorDetail(err)}`, 'error');
+    }
   };
 
   const linkPath = (l: typeof layout.links[number]) => {
