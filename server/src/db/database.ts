@@ -87,6 +87,10 @@ const relReqCols = db.prepare('PRAGMA table_info(relationship_requests)').all() 
 if (!relReqCols.some(c => c.name === 'reverse_type')) {
   db.exec('ALTER TABLE relationship_requests ADD COLUMN reverse_type TEXT');
 }
+// Migration: yêu cầu ĐỔI loại quan hệ — loại cũ sẽ bị thay khi yêu cầu được chấp nhận
+if (!relReqCols.some(c => c.name === 'replaces_type')) {
+  db.exec('ALTER TABLE relationship_requests ADD COLUMN replaces_type TEXT');
+}
 
 // Migration: extended user profile fields
 const existingCols = (db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).map(c => c.name);
@@ -135,12 +139,14 @@ db.exec(`
 
 // Migration: phạm vi của link chia sẻ ('all' | 'branch'), ghi lúc tạo.
 // branch_id là ON DELETE SET NULL nên không đủ để phân biệt "chia sẻ toàn cây"
-// với "chia sẻ một nhánh đã bị xoá".
+// với "chia sẻ một nhánh đã bị xoá". Link cũ có branch_id NULL vì thế không xác định
+// được phạm vi → đánh dấu 'legacy' và ngừng phục vụ (người tạo tạo lại link), thay vì
+// đoán là 'all' rồi tiếp tục lộ cả cây qua một link vốn chỉ dành cho một nhánh.
 const shareCols = db.prepare('PRAGMA table_info(tree_shares)').all() as { name: string }[];
 if (!shareCols.some(c => c.name === 'scope')) {
   db.exec(`
     ALTER TABLE tree_shares ADD COLUMN scope TEXT;
-    UPDATE tree_shares SET scope = CASE WHEN branch_id IS NOT NULL THEN 'branch' ELSE 'all' END;
+    UPDATE tree_shares SET scope = CASE WHEN branch_id IS NOT NULL THEN 'branch' ELSE 'legacy' END;
   `);
 }
 

@@ -36,8 +36,10 @@ services:
       # — tránh treo khi VPS không route được IPv6
       NODE_OPTIONS: --dns-result-order=ipv4first
       # Số lớp reverse proxy đứng trước server, để rate limit thấy IP thật của
-      # người dùng. Qua Coolify là 2 (Traefik → nginx → server). Chạy compose này
-      # KHÔNG có Traefik phía trước thì đặt TRUST_PROXY=1 trong .env.
+      # người dùng. Qua Coolify là 2 (Traefik → nginx → server).
+      # PHẢI khớp số lớp thật: chạy compose này KHÔNG có Traefik phía trước mà vẫn
+      # để 2 thì người dùng tự khai được IP để né rate limit — khi đó đặt
+      # TRUST_PROXY=1 (docker-compose.override.yaml cho local đã đặt sẵn).
       TRUST_PROXY: ${TRUST_PROXY:-2}
     volumes:
       - server_data:/app/data        # SQLite database

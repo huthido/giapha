@@ -20,6 +20,8 @@ interface ShareRecord {
   branch_name: string | null;
   expires_at: string | null;
   status: 'active' | 'revoked';
+  /** 'legacy' = link tạo trước bản cập nhật bảo mật, đã ngừng hoạt động, cần tạo lại */
+  scope?: 'all' | 'branch' | 'legacy' | null;
   view_count: number;
   has_password: number;
   created_at: string;
@@ -234,7 +236,9 @@ export function ShareModal({ open, onClose, branches }: ShareModalProps) {
             {shares.map(share => {
               const isRevoked = share.status === 'revoked';
               const isExpired = !!share.expires_at && new Date(share.expires_at) < new Date();
-              const isActive = !isRevoked && !isExpired;
+              // Link tạo trước bản cập nhật bảo mật: server đã ngừng phục vụ, phải tạo link mới
+              const isLegacy = share.scope === 'legacy';
+              const isActive = !isRevoked && !isExpired && !isLegacy;
               const shareLink = `${window.location.origin}/share/${share.token}`;
 
               return (
@@ -249,10 +253,11 @@ export function ShareModal({ open, onClose, branches }: ShareModalProps) {
                     </div>
                     <span className={`shrink-0 text-xs px-2 py-0.5 rounded-full font-medium ${
                       isRevoked ? 'bg-red-100 dark:bg-red-900/40 text-red-600 dark:text-red-400' :
+                      isLegacy ? 'bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300' :
                       isExpired ? 'bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400' :
                       'bg-green-100 dark:bg-green-900/40 text-green-700 dark:text-green-300'
                     }`}>
-                      {isRevoked ? 'Thu hồi' : isExpired ? 'Hết hạn' : 'Đang hoạt động'}
+                      {isRevoked ? 'Thu hồi' : isLegacy ? 'Cần tạo lại' : isExpired ? 'Hết hạn' : 'Đang hoạt động'}
                     </span>
                   </div>
 

@@ -4,6 +4,7 @@ import { Modal } from '../ui/Modal';
 import { Avatar } from '../ui/Avatar';
 import { api } from '../../lib/api';
 import { useToast } from '../ui/Toast';
+import { useAuth } from '../../contexts/AuthContext';
 import { formatTime } from '../../lib/utils';
 
 interface Request {
@@ -11,6 +12,8 @@ interface Request {
   from_user_id: string; from_name: string; from_avatar: string | null;
   to_user_id: string;   to_name?: string;  to_avatar?: string | null;
   relation_type: string;
+  /** Khác null: đây là yêu cầu ĐỔI loại quan hệ, đang là loại này */
+  replaces_type?: string | null;
   message: string | null;
   created_at: string;
 }
@@ -27,6 +30,7 @@ export function RelationRequestsModal({ open, onClose, onAccepted }: Props) {
   const [tab, setTab] = useState<'received' | 'sent'>('received');
   const [loading, setLoading] = useState(false);
   const { showToast } = useToast();
+  const { user: me } = useAuth();
 
   const load = () =>
     api.get<{ received: Request[]; sent: Request[] }>('/family/requests')
@@ -42,7 +46,7 @@ export function RelationRequestsModal({ open, onClose, onAccepted }: Props) {
       setReceived(r => r.filter(x => x.id !== id));
       onAccepted();
       showToast('Đã chấp nhận quan hệ', 'success');
-    } catch (e: any) { showToast(e.message, 'error'); }
+    } catch (e) { showToast(e instanceof Error ? e.message : 'Có lỗi xảy ra', 'error'); }
     setLoading(false);
   };
 
@@ -51,7 +55,7 @@ export function RelationRequestsModal({ open, onClose, onAccepted }: Props) {
       await api.put(`/family/requests/${id}/reject`, {});
       setReceived(r => r.filter(x => x.id !== id));
       showToast('Đã từ chối yêu cầu', 'success');
-    } catch (e: any) { showToast(e.message, 'error'); }
+    } catch (e) { showToast(e instanceof Error ? e.message : 'Có lỗi xảy ra', 'error'); }
   };
 
   const tabBtn = (t: 'received' | 'sent', label: string, count: number) => (
@@ -84,7 +88,12 @@ export function RelationRequestsModal({ open, onClose, onAccepted }: Props) {
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-semibold text-gray-800 dark:text-gray-100">{r.from_name}</p>
                     <p className="text-sm text-gray-600 dark:text-gray-300 mt-0.5">
-                      muốn khai báo bạn là{' '}
+                      {r.replaces_type ? 'muốn đổi quan hệ: ' : 'muốn khai báo '}
+                      {/* Yêu cầu gửi tới hồ sơ mình quản lý: nói rõ là về ai, không phải về mình */}
+                      {r.to_user_id === me?.id
+                        ? 'bạn'
+                        : <strong className="text-gray-800 dark:text-gray-100">{r.to_name ?? 'hồ sơ bạn quản lý'} (hồ sơ bạn quản lý)</strong>}
+                      {' '}là{' '}
                       <span className="font-semibold text-amber-600 dark:text-amber-400">{r.relation_type}</span>
                       {' '}của họ
                     </p>
@@ -117,7 +126,8 @@ export function RelationRequestsModal({ open, onClose, onAccepted }: Props) {
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-semibold text-gray-800 dark:text-gray-100">{r.to_name}</p>
                   <p className="text-sm text-gray-600 dark:text-gray-300 mt-0.5">
-                    là <span className="font-semibold text-amber-600 dark:text-amber-400">{r.relation_type}</span> của bạn
+                    là <span className="font-semibold text-amber-600 dark:text-amber-400">{r.relation_type}</span>
+                    {' '}của {r.from_user_id === me?.id ? 'bạn' : (r.from_name ?? 'hồ sơ bạn quản lý')}
                   </p>
                   <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">{formatTime(r.created_at)}</p>
                 </div>

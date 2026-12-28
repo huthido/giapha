@@ -69,7 +69,7 @@ router.post('/', verifyJWT, asyncHandler(async (req: AuthRequest, res: Response)
 // GET /api/shares — list share của tôi
 router.get('/', verifyJWT, (req: AuthRequest, res: Response): void => {
   const shares = db.prepare(`
-    SELECT s.id, s.token, s.title, s.branch_id, s.expires_at, s.status,
+    SELECT s.id, s.token, s.title, s.branch_id, s.expires_at, s.status, s.scope,
            s.view_count, s.created_at,
            (s.password_hash IS NOT NULL) AS has_password,
            b.name AS branch_name
@@ -108,6 +108,13 @@ router.get('/view/:token', asyncHandler(async (req: Request, res: Response): Pro
   if (share.status === 'revoked') { res.status(410).json({ error: 'Link chia sẻ đã bị thu hồi' }); return; }
   if (share.expires_at && new Date(share.expires_at) < new Date()) {
     res.status(410).json({ error: 'Link chia sẻ đã hết hạn' }); return;
+  }
+  // Link tạo trước khi có cột `scope` mà không gắn nhánh: không biết nó vốn là link toàn cây
+  // hay link của một nhánh đã bị xoá → ngừng phục vụ, người tạo cần tạo link mới.
+  if (share.scope !== 'all' && share.scope !== 'branch') {
+    res.status(410).json({
+      error: 'Link này được tạo trước bản cập nhật bảo mật nên không còn dùng được. Hãy nhờ người chia sẻ tạo link mới.',
+    }); return;
   }
   // Link được tạo cho một nhánh mà nhánh đó không còn → không rơi về chia sẻ toàn cây
   if (share.scope === 'branch' && !share.root_user_id) {

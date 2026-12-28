@@ -67,7 +67,16 @@ export function registerCallHandlers(io: Server, socket: Socket, userId: string)
     if (typeof to !== 'string') return;
     // `to` phải là người đang gọi mình, đúng hội thoại đó.
     const convId = getRing(to, userId);
-    if (!convId || convId !== data?.convId) return;
+    if (!convId || convId !== data?.convId) {
+      // Cuộc gọi đã hết hạn đổ chuông (hoặc server vừa khởi động lại). Không được im lặng:
+      // máy người bấm nghe đã bật camera/micro và sẽ ngồi chờ mãi. Báo cho chính họ để
+      // client kết thúc cuộc gọi. Bỏ qua nếu hai người đã nối máy (gói tin phát lại).
+      if (!inSameCall(userId, to)) {
+        console.warn(`[call] call-accepted không khớp cuộc gọi đang đổ chuông (${userId} → ${to})`);
+        socket.emit('call-ended', { from: to, reason: 'expired' });
+      }
+      return;
+    }
     ringing.delete(ringKey(to, userId));
     io.to(`user:${to}`).emit('call-accepted', { from: userId, convId });
   });

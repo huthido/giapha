@@ -7,5 +7,10 @@ services:
       - "80:80"       # truy cập app tại http://localhost
 
   server:
+    environment:
+      # Chạy local không có Traefik: phía trước server chỉ có 1 lớp proxy (nginx).
+      # Để 2 như production thì ai cũng tự khai được IP qua X-Forwarded-For để né rate limit.
+      TRUST_PROXY: "1"
     ports:
-      - "5109:5109"   # debug trực tiếp: http://localhost:5109/api/...
+      # Chỉ mở trên máy này: gọi thẳng vào server là bỏ qua nginx nên tự khai được IP
+      - "127.0.0.1:5109:5109"   # debug trực tiếp: http://localhost:5109/api/...

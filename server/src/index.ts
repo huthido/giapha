@@ -65,7 +65,14 @@ app.get('/uploads/:filename', (req, res) => {
     headers: { 'Cache-Control': 'private, max-age=3600' },
   }, (err) => {
     // File không tồn tại → 404 gọn, không để lộ đường dẫn nội bộ qua error handler
-    if (err && !res.headersSent) res.status(404).send('Not found');
+    if (!err) return;
+    const { code, status } = err as NodeJS.ErrnoException & { status?: number };
+    // Người xem đóng kết nối giữa chừng: không phải lỗi của server
+    if (code === 'ECONNABORTED' || res.headersSent) return;
+    if (code === 'ENOENT' || status === 404) { res.status(404).send('Not found'); return; }
+    // Lỗi khác (sai quyền thư mục, đĩa hỏng…) phải hiện trong log, không giả làm "không tìm thấy"
+    console.error(`[uploads] không đọc được file ${filename}:`, err);
+    res.status(500).send('Không đọc được file');
   });
 });
 

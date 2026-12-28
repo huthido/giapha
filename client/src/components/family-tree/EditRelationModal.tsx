@@ -22,7 +22,7 @@ interface EditRelationModalProps {
 }
 
 export function EditRelationModal({
-  open, onClose, myUserId, targetUserId, targetName, onChanged,
+  open, onClose, targetUserId, targetName, onChanged,
 }: EditRelationModalProps) {
   const [relations, setRelations] = useState<Relation[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -32,6 +32,7 @@ export function EditRelationModal({
 
   useEffect(() => {
     if (open) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- reset khi mở lại hộp thoại
       setEditingId(null);
       api.get<Relation[]>(`/family/relationships/between/${targetUserId}`)
         .then(setRelations)
@@ -48,12 +49,17 @@ export function EditRelationModal({
     if (!editType) return;
     setLoading(true);
     try {
-      await api.put(`/family/relationships/${id}`, { relation_type: editType });
-      setRelations(prev => prev.map(r => r.id === id ? { ...r, relation_type: editType } : r));
+      const res = await api.put<{ requested?: boolean }>(`/family/relationships/${id}`, { relation_type: editType });
       setEditingId(null);
-      onChanged();
-      showToast('Đã cập nhật quan hệ', 'success');
-    } catch (err: any) { showToast(err.message, 'error'); }
+      if (res.requested) {
+        // Người kia phải đồng ý; quan hệ hiện tại giữ nguyên cho tới lúc đó
+        showToast('Đã gửi yêu cầu đổi quan hệ — chờ người kia xác nhận', 'success');
+      } else {
+        setRelations(prev => prev.map(r => r.id === id ? { ...r, relation_type: editType } : r));
+        onChanged();
+        showToast('Đã cập nhật quan hệ', 'success');
+      }
+    } catch (err) { showToast(err instanceof Error ? err.message : 'Có lỗi xảy ra', 'error'); }
     setLoading(false);
   };
 
@@ -65,7 +71,7 @@ export function EditRelationModal({
       setRelations(prev => prev.filter(r => r.id !== id));
       onChanged();
       showToast('Đã xóa quan hệ', 'success');
-    } catch (err: any) { showToast(err.message, 'error'); }
+    } catch (err) { showToast(err instanceof Error ? err.message : 'Có lỗi xảy ra', 'error'); }
     setLoading(false);
   };
 

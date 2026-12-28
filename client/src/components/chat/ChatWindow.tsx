@@ -31,6 +31,7 @@ export function ChatWindow({ conversation, onBack }: ChatWindowProps) {
     : null;
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- reset khi chuyển sang hội thoại khác
     setLoading(true);
     setMessages([]);
     api.get<Message[]>(`/conversations/${conversation.id}/messages`)
@@ -48,12 +49,12 @@ export function ChatWindow({ conversation, onBack }: ChatWindowProps) {
         socket.emit('mark-read', conversation.id);
       }
     };
-    const onTyping = ({ convId, userId }: any) => {
+    const onTyping = ({ convId, userId }: { convId: string; userId: string }) => {
       if (convId === conversation.id && userId !== user?.id) {
         setTypingUsers(prev => prev.includes(userId) ? prev : [...prev, userId]);
       }
     };
-    const onStop = ({ convId, userId }: any) => {
+    const onStop = ({ convId, userId }: { convId: string; userId: string }) => {
       if (convId === conversation.id) setTypingUsers(prev => prev.filter(id => id !== userId));
     };
     socket.on('new-message', onMsg);
@@ -80,10 +81,28 @@ export function ChatWindow({ conversation, onBack }: ChatWindowProps) {
   };
 
   const sendText = () => {
-    if (!input.trim()) return;
-    socket?.emit('send-message', { convId: conversation.id, content: input.trim(), type: 'text' });
+    const text = input.trim();
+    if (!text) return;
+    if (!socket?.connected) {
+      showToast('Đang mất kết nối, chưa gửi được tin nhắn', 'error');
+      return;
+    }
     setInput('');
-    socket?.emit('stop-typing', { convId: conversation.id });
+    socket.emit('stop-typing', { convId: conversation.id });
+    // Chờ server xác nhận đã lưu. Nếu thất bại thì trả nội dung về ô nhập và báo lỗi,
+    // không để tin nhắn lặng lẽ biến mất.
+    socket.timeout(10_000).emit(
+      'send-message',
+      { convId: conversation.id, content: text, type: 'text' },
+      (err: Error | null, res?: { ok: boolean; error?: string }) => {
+        if (!err && res?.ok) return;
+        setInput(prev => prev || text);
+        showToast(
+          err ? 'Không gửi được tin nhắn, vui lòng thử lại' : (res?.error ?? 'Không gửi được tin nhắn'),
+          'error',
+        );
+      },
+    );
   };
 
   const sendFiles = async (files: File[]) => {
@@ -93,7 +112,7 @@ export function ChatWindow({ conversation, onBack }: ChatWindowProps) {
     try {
       const msg = await api.upload<Message>(`/conversations/${conversation.id}/messages`, fd);
       setMessages(prev => [...prev, msg]);
-    } catch (err: any) { showToast(err.message, 'error'); }
+    } catch (err) { showToast(err instanceof Error ? err.message : 'Có lỗi xảy ra', 'error'); }
   };
 
   const displayName = other?.name || conversation.name || 'Nhóm';

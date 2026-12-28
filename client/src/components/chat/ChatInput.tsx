@@ -36,6 +36,7 @@ export function ChatInput({ value, onChange, onSend, onFiles }: ChatInputProps) 
           value={value}
           onChange={e => onChange(e.target.value)}
           onKeyDown={handleKey}
+          maxLength={10000}  // khớp MAX_MESSAGE_LENGTH của server (socket/chatHandler.ts)
           placeholder="Nhập tin nhắn..."
           className="flex-1 px-4 py-2.5 bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-200 placeholder-gray-400 dark:placeholder-gray-500 rounded-2xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-300 dark:focus:ring-amber-600"
         />

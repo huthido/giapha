@@ -2,7 +2,12 @@ import { createContext, useContext, useState, useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import SimplePeer from 'simple-peer';
 import { useSocket } from './SocketContext';
+import { useToast } from '../components/ui/Toast';
 import type { IncomingCall } from '../types';
+
+// Thời gian đổ chuông tối đa. Phải ngắn hơn TTL của server (RING_TTL_MS = 90 giây trong
+// server/src/socket/callHandler.ts) để client luôn tự kết thúc trước khi server thôi nhận.
+const RING_TIMEOUT_MS = 60_000;
 
 interface RemoteStream { userId: string; stream: MediaStream; }
 
@@ -23,6 +28,7 @@ const CallContext = createContext<CallContextType | null>(null);
 
 export function CallProvider({ children }: { children: ReactNode }) {
   const { socket } = useSocket();
+  const { showToast } = useToast();
   const [incomingCall, setIncomingCall] = useState<IncomingCall | null>(null);
   const [activeCall, setActiveCall] = useState<{ convId: string; type: 'audio' | 'video' } | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
@@ -31,6 +37,17 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const localStreamRef = useRef<MediaStream | null>(null);
   // Cuộc gọi đi đang chờ bắt máy: người được gọi → hội thoại.
   const outgoingRef = useRef<Map<string, string>>(new Map());
+  // Hội thoại của cuộc gọi hiện tại. Dùng ref để handler socket luôn đọc được giá trị
+  // mới nhất, kể cả khi sự kiện tới trước lúc React kịp render lại.
+  const callConvRef = useRef<string | null>(null);
+  // Hẹn giờ tự huỷ cho từng cuộc gọi đi chưa ai bắt máy.
+  const ringTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+  const clearRingTimer = (to: string) => {
+    const timer = ringTimersRef.current.get(to);
+    if (timer) clearTimeout(timer);
+    ringTimersRef.current.delete(to);
+  };
 
   const getMedia = async (type: 'audio' | 'video') => {
     const stream = await navigator.mediaDevices.getUserMedia({
@@ -77,8 +94,28 @@ export function CallProvider({ children }: { children: ReactNode }) {
     peersRef.current.forEach(p => p.destroy());
     peersRef.current.clear();
     outgoingRef.current.clear();
+    ringTimersRef.current.forEach(timer => clearTimeout(timer));
+    ringTimersRef.current.clear();
     setRemoteStreams([]);
   };
+
+  /** Kết thúc hẳn cuộc gọi phía mình: rời phòng gọi trên server, tắt camera/micro. */
+  const finishCall = () => {
+    if (callConvRef.current) socket?.emit('leave-call-room', callConvRef.current);
+    callConvRef.current = null;
+    stopAllStreams();
+    setActiveCall(null);
+  };
+
+  // Hộp thoại cuộc gọi đến tự đóng khi hết thời gian đổ chuông (server cũng thôi nhận lúc đó)
+  useEffect(() => {
+    if (!incomingCall) return;
+    const timer = setTimeout(
+      () => setIncomingCall(prev => (prev === incomingCall ? null : prev)),
+      RING_TIMEOUT_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [incomingCall]);
 
   useEffect(() => {
     if (!socket) return;
@@ -92,6 +129,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       const stream = localStreamRef.current;
       if (!stream) return;
       outgoingRef.current.delete(from);
+      clearRingTimer(from);
       socket.emit('join-call-room', convId);
       createPeer(from, true, stream);
     });
@@ -99,13 +137,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
     socket.on('call-declined', ({ from }: { from?: string } = {}) => {
       if (!from || !outgoingRef.current.has(from)) return;
       outgoingRef.current.delete(from);
-      if (outgoingRef.current.size === 0 && peersRef.current.size === 0) {
-        stopAllStreams();
-        setActiveCall(null);
-      }
+      clearRingTimer(from);
+      if (outgoingRef.current.size === 0 && peersRef.current.size === 0) finishCall();
     });
 
-    socket.on('call-ended', ({ from }: { from: string }) => {
+    socket.on('call-ended', ({ from, reason }: { from: string; reason?: string }) => {
       // Người gọi huỷ khi máy mình còn đang đổ chuông → đóng hộp thoại cuộc gọi đến
       setIncomingCall(prev => (prev?.from === from ? null : prev));
       // Bỏ qua nếu người này không thuộc cuộc gọi hiện tại của mình. Ngoại lệ: mình vừa
@@ -113,16 +149,17 @@ export function CallProvider({ children }: { children: ReactNode }) {
       const inMyCall = peersRef.current.has(from) || outgoingRef.current.has(from);
       const waitingAlone = peersRef.current.size === 0 && outgoingRef.current.size === 0;
       if (!inMyCall && !waitingAlone) return;
+      // Server báo mình bắt máy quá muộn: cuộc gọi đã hết thời gian đổ chuông
+      if (reason === 'expired' && callConvRef.current) {
+        showToast('Cuộc gọi đã kết thúc trước khi bạn bắt máy', 'error');
+      }
       outgoingRef.current.delete(from);
+      clearRingTimer(from);
       peersRef.current.get(from)?.destroy();
       peersRef.current.delete(from);
       setRemoteStreams(prev => prev.filter(r => r.userId !== from));
-      if (peersRef.current.size === 0 && outgoingRef.current.size === 0) {
-        // Không còn ai trong cuộc gọi → rời phòng trên server, tránh bị coi là vẫn đang gọi
-        if (activeCall) socket.emit('leave-call-room', activeCall.convId);
-        stopAllStreams();
-        setActiveCall(null);
-      }
+      // Không còn ai trong cuộc gọi → rời phòng trên server, tránh bị coi là vẫn đang gọi
+      if (peersRef.current.size === 0 && outgoingRef.current.size === 0) finishCall();
     });
 
     socket.on('user-joined-call', async ({ userId }: { userId: string }) => {
@@ -173,21 +210,34 @@ export function CallProvider({ children }: { children: ReactNode }) {
       socket.off('webrtc-answer');
       socket.off('webrtc-ice-candidate');
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- createPeer chỉ đọc socket, activeCall và các ref
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- createPeer, finishCall… chỉ đọc socket, activeCall và các ref
   }, [socket, activeCall]);
 
   const callUser = async (to: string, convId: string, type: 'audio' | 'video') => {
     const stream = await getMedia(type);
     setActiveCall({ convId, type });
+    callConvRef.current = convId;
     outgoingRef.current.set(to, convId);
     socket?.emit('call-user', { to, convId, type });
     localStreamRef.current = stream;
+
+    // Không ai bắt máy → tự huỷ, để hai bên không treo ở trạng thái "đang gọi"
+    clearRingTimer(to);
+    ringTimersRef.current.set(to, setTimeout(() => {
+      ringTimersRef.current.delete(to);
+      if (outgoingRef.current.get(to) !== convId) return;   // đã bắt máy hoặc đã từ chối
+      outgoingRef.current.delete(to);
+      socket?.emit('call-ended', { to, convId });
+      showToast('Không có ai bắt máy', 'error');
+      if (peersRef.current.size === 0 && outgoingRef.current.size === 0) finishCall();
+    }, RING_TIMEOUT_MS));
   };
 
   const acceptCall = async () => {
     if (!incomingCall) return;
     const stream = await getMedia(incomingCall.type);
     setActiveCall({ convId: incomingCall.convId, type: incomingCall.type });
+    callConvRef.current = incomingCall.convId;
     socket?.emit('call-accepted', { to: incomingCall.from, convId: incomingCall.convId });
     socket?.emit('join-call-room', incomingCall.convId);
     setIncomingCall(null);
@@ -205,9 +255,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
     // Báo cho cả người đang kết nối lẫn người còn đang đổ chuông (chưa bắt máy)
     const targets = new Set([...peersRef.current.keys(), ...outgoingRef.current.keys()]);
     targets.forEach(to => socket?.emit('call-ended', { to, convId: activeCall.convId }));
-    socket?.emit('leave-call-room', activeCall.convId);
-    stopAllStreams();
-    setActiveCall(null);
+    callConvRef.current = activeCall.convId;
+    finishCall();
   };
 
   const toggleMute = () => {
