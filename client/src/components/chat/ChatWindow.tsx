@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useSyncExternalStore } from 'react';
 import type { Message, Conversation } from '../../types';
 import { Lightbox } from '../ui/Lightbox';
 import { ChatHeader } from './ChatHeader';
@@ -25,6 +25,28 @@ interface PendingSend { text: string; raw: string; clientId: string }
 const drafts = new Map<string, string>();
 const pendingSends = new Map<string, PendingSend>();
 
+// Mã các tin server ĐÃ xác nhận (qua ack hoặc qua `new-message`). Ghi tường minh, không suy
+// ra từ việc mục chờ biến mất — mục chờ còn mất khi người dùng sửa ô nhập hay gửi tin khác.
+const MAX_CONFIRMED_IDS = 200;
+const confirmedIds = new Set<string>();
+function markConfirmed(clientId: string) {
+  confirmedIds.add(clientId);
+  if (confirmedIds.size > MAX_CONFIRMED_IDS) confirmedIds.delete(confirmedIds.values().next().value!);
+}
+
+// Hội thoại đang có một tin "đang bay" (đã gửi, chưa có ack). Cũng nằm ngoài component: mở
+// lại hội thoại trong lúc chờ vẫn phải thấy trạng thái đang gửi, không được gửi đè lên.
+const inFlight = new Set<string>();
+const inFlightListeners = new Set<() => void>();
+function setInFlight(key: string, on: boolean) {
+  if (on) inFlight.add(key); else inFlight.delete(key);
+  inFlightListeners.forEach(notify => notify());
+}
+function subscribeInFlight(listener: () => void) {
+  inFlightListeners.add(listener);
+  return () => { inFlightListeners.delete(listener); };
+}
+
 /** Thêm tin vào danh sách, bỏ qua nếu đã có (tin có thể tới qua cả ack lẫn `new-message`). */
 function appendMessage(list: Message[], msg: Message): Message[] {
   return list.some(m => m.id === msg.id) ? list : [...list, msg];
@@ -38,12 +60,15 @@ export function ChatWindow({ conversation, onBack }: ChatWindowProps) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInputState] = useState(() => drafts.get(storeKey) ?? '');
   const [loading, setLoading] = useState(true);
+  // Tải tin thất bại: hiện lỗi + nút thử lại, không để trông như hội thoại chưa có tin nào
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
   const [typingUsers, setTypingUsers] = useState<string[]>([]);
   const [lightbox, setLightbox] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Đang chờ server xác nhận một tin: chặn bấm gửi hai lần
-  const [sending, setSending] = useState(false);
+  // Đang chờ server xác nhận một tin của hội thoại này: chặn gửi tiếp cho tới khi có kết quả
+  const sending = useSyncExternalStore(subscribeInFlight, () => inFlight.has(storeKey));
   const { socket } = useSocket();
   const { callUser } = useCall();
   const { showToast } = useToast();
@@ -64,6 +89,7 @@ export function ChatWindow({ conversation, onBack }: ChatWindowProps) {
 
   /** Server đã lưu tin đang chờ: bỏ dấu chờ và gỡ phần đã gửi khỏi ô nhập. */
   const confirmSent = useCallback((clientId: string) => {
+    markConfirmed(clientId);
     const pending = pendingSends.get(storeKey);
     if (pending?.clientId !== clientId) return;
     pendingSends.delete(storeKey);
@@ -75,12 +101,16 @@ export function ChatWindow({ conversation, onBack }: ChatWindowProps) {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- reset khi chuyển sang hội thoại khác
     setLoading(true);
     setMessages([]);
+    setLoadError(null);
     let cancelled = false;
     const loadMessages = () =>
       api.get<Message[]>(`/conversations/${conversation.id}/messages`)
-        .then(list => { if (!cancelled) setMessages(list); })
+        .then(list => { if (!cancelled) { setMessages(list); setLoadError(null); } })
         .catch(err => {
-          if (!cancelled) showToast(err instanceof Error ? err.message : 'Không tải được tin nhắn', 'error');
+          console.error(`[chat] không tải được tin nhắn của hội thoại ${conversation.id}`, err);
+          if (cancelled) return;
+          const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
+          setLoadError(`Không tải được tin nhắn của hội thoại này${detail}.`);
         });
     loadMessages().finally(() => { if (!cancelled) setLoading(false); });
     socket?.emit('join-conversation', conversation.id);
@@ -96,7 +126,7 @@ export function ChatWindow({ conversation, onBack }: ChatWindowProps) {
       socket?.io.off('reconnect', onReconnect);
       socket?.emit('leave-conversation', conversation.id);
     };
-  }, [conversation.id, socket, showToast]);
+  }, [conversation.id, socket, reloadTick]);
 
   useEffect(() => {
     if (!socket) return;
@@ -155,7 +185,7 @@ export function ChatWindow({ conversation, onBack }: ChatWindowProps) {
     const previous = pendingSends.get(storeKey);
     const clientId = previous?.text === text ? previous.clientId : newClientId();
     pendingSends.set(storeKey, { text, raw, clientId });
-    setSending(true);
+    setInFlight(storeKey, true);
     socket.emit('stop-typing', { convId: conversation.id });
     // Nội dung Ở LẠI trong ô nhập (và trong kho bản nháp) cho tới khi server xác nhận đã lưu:
     // gửi lỗi thì không mất gì, kể cả khi người dùng đã chuyển sang hội thoại khác.
@@ -163,7 +193,7 @@ export function ChatWindow({ conversation, onBack }: ChatWindowProps) {
       'send-message',
       { convId: conversation.id, content: text, type: 'text', clientId },
       (err: Error | null, res?: { ok: boolean; error?: string; message?: Message }) => {
-        setSending(false);
+        setInFlight(storeKey, false);
         if (!err && res?.ok) {
           // Server trả lại chính tin đã lưu: hiện nó ngay cả khi `new-message` không tới
           // (vd. vừa rớt mạng rồi gửi lại)
@@ -172,7 +202,7 @@ export function ChatWindow({ conversation, onBack }: ChatWindowProps) {
           return;
         }
         // Hết giờ chờ ack nhưng tin đã về qua `new-message` → đã gửi xong, không báo lỗi
-        if (err && pendingSends.get(storeKey)?.clientId !== clientId) return;
+        if (err && confirmedIds.has(clientId)) return;
         const preview = text.length > 30 ? `${text.slice(0, 30)}…` : text;
         const where = `hội thoại “${displayName}”`;
         showToast(
@@ -210,6 +240,8 @@ export function ChatWindow({ conversation, onBack }: ChatWindowProps) {
             <div className="w-6 h-6 border-2 border-amber-400 border-t-transparent rounded-full animate-spin" />
           </div>
         ) : messages.length === 0 ? (
+          // Tải lỗi thì KHÔNG hiện lời mời "bắt đầu trò chuyện" — khối báo lỗi bên dưới lo
+          loadError ? null :
           <div className="text-center py-12 text-gray-400 dark:text-gray-500 text-sm">
             Bắt đầu cuộc trò chuyện với {displayName}
           </div>
@@ -222,6 +254,20 @@ export function ChatWindow({ conversation, onBack }: ChatWindowProps) {
               onImageClick={setLightbox}
             />
           ))
+        )}
+        {loadError && !loading && (
+          // Hiện cả khi đang có tin cũ trên màn hình (tải lại sau khi kết nối lại bị lỗi):
+          // danh sách lúc đó có thể thiếu tin mới
+          <div role="alert" className="text-center py-4 text-sm">
+            <p className="text-red-600 dark:text-red-400">{loadError}</p>
+            <button
+              type="button"
+              onClick={() => setReloadTick(t => t + 1)}
+              className="mt-2 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-medium"
+            >
+              Thử lại
+            </button>
+          </div>
         )}
         {typingUsers.length > 0 && <TypingIndicator />}
         <div ref={bottomRef} />

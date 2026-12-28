@@ -1,5 +1,6 @@
 import { Router, Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
+import { createNotification } from './notifications';
 import bcrypt from 'bcryptjs';
 import type { Server } from 'socket.io';
 import db from '../db/database';
@@ -256,6 +257,8 @@ function findPairedReverse(a: string, b: string, type: string): { type: string |
   return { type: null, ambiguous: rows.length > 1 };
 }
 
+const MISSING_REVERSE_ERROR =
+  'Quan hệ này thiếu dòng chiều ngược nên không gửi yêu cầu đổi từ phía bạn được. Hãy xoá quan hệ này rồi khai lại.';
 const AMBIGUOUS_REVERSE_ERROR =
   'Hai người này có nhiều quan hệ và không xác định được dòng chiều ngược của quan hệ này. Hãy xoá quan hệ này rồi khai lại.';
 
@@ -433,7 +436,13 @@ router.put('/relationships/:id', verifyJWT, (req: AuthRequest, res: Response): v
     } else {
       // Người gọi ở phía `related`: yêu cầu đi theo chiều related → subject, thay cho dòng
       // chiều ngược hiện tại. Không có dòng đó thì không biết phải thay cái gì.
-      if (!paired.type) { res.status(409).json({ error: AMBIGUOUS_REVERSE_ERROR }); return; }
+      if (!paired.type) {
+        console.warn(
+          `[family] quan hệ ${rel.id} (${rel.user_id} → ${rel.related_user_id}, "${rel.relation_type}") ` +
+          'không có dòng chiều ngược'
+        );
+        res.status(409).json({ error: MISSING_REVERSE_ERROR }); return;
+      }
       result = createRelationRequest(related, subject, reverse, null, relation_type, paired.type);
     }
     if (result === 'exists') { res.status(409).json({ error: 'Quan hệ này đã có trên cây' }); return; }
@@ -585,37 +594,44 @@ router.put('/requests/:id/accept', verifyJWT, (req: AuthRequest, res: Response):
   const deleteRel = db.prepare(
     'DELETE FROM relationships WHERE user_id = ? AND related_user_id = ? AND relation_type = ?'
   );
-  const insertNotification = db.prepare(
-    `INSERT INTO notifications (id, user_id, type, title, body, data) VALUES (?, ?, 'relation_accepted', ?, ?, ?)`
-  );
   // Báo cho người gửi, và cho người đang thay mặt nếu bên gửi là hồ sơ chưa có đăng nhập
   const notify = new Set<string>([rq.from_user_id]);
   const fromManager = fromProfile ? managerOf(fromProfile) : null;
   if (fromManager) notify.add(fromManager);
+  // Bản ghi thông báo vừa tạo, phát qua socket SAU khi transaction xong. Phát nguyên bản ghi
+  // (id, tiêu đề, nội dung, thời gian) — chuông thông báo chèn thẳng object nhận được.
+  const created: { user_id: string }[] = [];
+  const closeRequest = (title: string, body: string) => {
+    db.prepare('UPDATE relationship_requests SET status = ? WHERE id = ?').run('cancelled', rq.id);
+    for (const recipient of notify) {
+      created.push(createNotification(recipient, 'relation_request_closed', title, body, { request_id: rq.id }));
+    }
+  };
 
-  const outcome = db.transaction((): 'accepted' | 'stale' => {
+  const outcome = db.transaction((): 'accepted' | 'stale' | 'ambiguous' => {
     if (rq.replaces_type) {
       // Yêu cầu đổi loại quan hệ: bỏ cặp dòng cũ rồi mới ghi cặp mới.
       const stillThere = db.prepare(
         'SELECT 1 FROM relationships WHERE user_id = ? AND related_user_id = ? AND relation_type = ?'
       ).get(rq.from_user_id, rq.to_user_id, rq.replaces_type);
-      const paired = findPairedReverse(rq.to_user_id, rq.from_user_id, rq.replaces_type);
-      if (!stillThere || paired.ambiguous) {
-        // Quan hệ cần đổi đã bị xoá / đã đổi sang loại khác từ lúc gửi yêu cầu, hoặc không còn
-        // xác định được dòng chiều ngược của nó: không ghi gì cả (ghi là làm sống lại quan hệ
-        // đã xoá hoặc để hai chiều lệch nhau). Đóng yêu cầu và báo cho bên gửi biết.
-        db.prepare('UPDATE relationship_requests SET status = ? WHERE id = ?').run('cancelled', rq.id);
-        for (const recipient of notify) {
-          db.prepare(
-            `INSERT INTO notifications (id, user_id, type, title, body, data) VALUES (?, ?, 'relation_request_closed', ?, ?, ?)`
-          ).run(
-            uuidv4(), recipient,
-            'Yêu cầu đổi quan hệ đã bị đóng',
-            `Yêu cầu đổi quan hệ với ${toName} thành "${rq.relation_type}" không còn áp dụng được vì quan hệ đã thay đổi. Hãy gửi lại nếu vẫn cần.`,
-            JSON.stringify({ request_id: rq.id }),
-          );
-        }
+      if (!stillThere) {
+        // Quan hệ cần đổi đã bị xoá hoặc đã đổi sang loại khác từ lúc gửi yêu cầu: không ghi
+        // gì cả (ghi là làm sống lại quan hệ đã xoá). Đóng yêu cầu và báo cho bên gửi.
+        closeRequest(
+          'Yêu cầu đổi quan hệ đã bị đóng',
+          `Yêu cầu đổi quan hệ với ${toName} thành "${rq.relation_type}" không còn áp dụng được vì quan hệ "${rq.replaces_type}" đã bị xoá hoặc đã đổi sang loại khác. Hãy gửi lại nếu vẫn cần.`,
+        );
         return 'stale';
+      }
+      const paired = findPairedReverse(rq.to_user_id, rq.from_user_id, rq.replaces_type);
+      if (paired.ambiguous) {
+        // Quan hệ vẫn còn nhưng không xác định được dòng chiều ngược của nó: đổi là để hai
+        // chiều lệch nhau. Gửi lại yêu cầu cũng sẽ vướng đúng chỗ này, nên phải nói rõ cách gỡ.
+        closeRequest(
+          'Yêu cầu đổi quan hệ không thực hiện được',
+          `Không đổi được quan hệ với ${toName} thành "${rq.relation_type}": hai người có nhiều quan hệ và không xác định được dòng chiều ngược của quan hệ "${rq.replaces_type}". Hãy xoá quan hệ đó rồi khai lại.`,
+        );
+        return 'ambiguous';
       }
       deleteRel.run(rq.from_user_id, rq.to_user_id, rq.replaces_type);
       if (paired.type) deleteRel.run(rq.to_user_id, rq.from_user_id, paired.type);
@@ -625,27 +641,36 @@ router.put('/requests/:id/accept', verifyJWT, (req: AuthRequest, res: Response):
     insertRel.run(uuidv4(), rq.to_user_id, rq.from_user_id, reverse);
     for (const recipient of notify) {
       const whose = recipient === rq.from_user_id ? 'bạn' : (fromProfile?.name ?? 'hồ sơ bạn quản lý');
-      insertNotification.run(
-        uuidv4(), recipient,
+      created.push(createNotification(
+        recipient, 'relation_accepted',
         `${toName} đã chấp nhận quan hệ`,
         `${toName} xác nhận là ${rq.relation_type} của ${whose}`,
-        JSON.stringify({ relation_type: rq.relation_type }),
-      );
+        { relation_type: rq.relation_type },
+      ));
     }
     return 'accepted';
   })();
+  for (const n of created) _io?.to(`user:${n.user_id}`).emit('notification', n);
+
   if (outcome === 'stale') {
-    console.warn(`[family] yêu cầu đổi quan hệ ${rq.id} đã lỗi thời, đã đóng`);
-    for (const recipient of notify) {
-      _io?.to(`user:${recipient}`).emit('notification', { type: 'relation_request_closed' });
-    }
+    console.warn(
+      `[family] yêu cầu đổi ${rq.id} đã lỗi thời, đã đóng: quan hệ "${rq.replaces_type}" ` +
+      `(${rq.from_user_id} → ${rq.to_user_id}) không còn`
+    );
     res.status(409).json({
-      error: 'Quan hệ này đã thay đổi từ lúc gửi yêu cầu nên yêu cầu đã được đóng. Người gửi đã được báo để gửi lại nếu cần.',
+      error: 'Quan hệ này đã bị xoá hoặc đã đổi từ lúc gửi yêu cầu nên yêu cầu đã được đóng. Người gửi đã được báo để gửi lại nếu cần.',
     });
     return;
   }
-  for (const recipient of notify) {
-    _io?.to(`user:${recipient}`).emit('notification', { type: 'relation_accepted' });
+  if (outcome === 'ambiguous') {
+    console.warn(
+      `[family] yêu cầu đổi ${rq.id} bị đóng: không xác định được dòng chiều ngược của quan hệ ` +
+      `"${rq.replaces_type}" (${rq.from_user_id} → ${rq.to_user_id})`
+    );
+    res.status(409).json({
+      error: `${AMBIGUOUS_REVERSE_ERROR} Yêu cầu đã được đóng và người gửi đã được báo.`,
+    });
+    return;
   }
   _io?.emit('family:updated');
   res.json({ ok: true });
