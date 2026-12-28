@@ -3,7 +3,7 @@ import { Search, ArrowRight, AlertCircle } from 'lucide-react';
 import { Modal } from '../ui/Modal';
 import { Avatar } from '../ui/Avatar';
 import { api } from '../../lib/api';
-import { mediaUrl } from '../../lib/utils';
+import { mediaUrl, formatYear } from '../../lib/utils';
 import type { FamilyNode } from '../../types';
 import { useToast } from '../ui/Toast';
 
@@ -73,7 +73,7 @@ function PersonSelect({
               <span className="text-sm text-gray-700 dark:text-gray-200">{n.name}</span>
               {n.date_of_birth && (
                 <span className="ml-auto text-xs text-gray-400 dark:text-gray-500 flex-shrink-0">
-                  {new Date(n.date_of_birth).getFullYear()}
+                  {formatYear(n.date_of_birth)}
                 </span>
               )}
               {value === n.user_id && (
@@ -105,7 +105,7 @@ export function RelationFinder({ open, onClose, nodes }: RelationFinderProps) {
     try {
       const data = await api.get<InferResult>(`/family/infer-between?from=${fromId}&to=${toId}`);
       setResult(data);
-    } catch (err: any) { showToast(err.message, 'error'); }
+    } catch (err) { showToast(err instanceof Error ? err.message : 'Có lỗi xảy ra', 'error'); }
     setLoading(false);
   };
 

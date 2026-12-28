@@ -4,7 +4,7 @@ import { Modal } from '../ui/Modal';
 import { Avatar } from '../ui/Avatar';
 import { api } from '../../lib/api';
 import type { User, FamilyNode } from '../../types';
-import { RELATION_GROUPS } from '../../lib/utils';
+import { RELATION_GROUPS, formatYear } from '../../lib/utils';
 import { useToast } from '../ui/Toast';
 import { useAuth } from '../../contexts/AuthContext';
 
@@ -110,7 +110,7 @@ export function AddMemberModal({ open, onClose, onAdded, existingNodes }: AddMem
     id: n.id,
     name: n.name,
     avatar: n.avatar,
-    sub: n.date_of_birth ? String(new Date(n.date_of_birth).getFullYear()) : undefined,
+    sub: n.date_of_birth ? formatYear(n.date_of_birth) || undefined : undefined,
   }));
 
   const relatedNodeData = existingNodes.find(n => n.id === relatedNode);

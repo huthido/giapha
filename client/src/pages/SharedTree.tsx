@@ -5,7 +5,7 @@ import type { FamilyNode, Relationship } from '../types';
 import { computeFamilyLayout, NODE_R } from '../lib/familyLayout';
 import { ZoomControls } from '../components/family-tree/ZoomControls';
 import { ThemeToggle } from '../components/ui/ThemeToggle';
-import { formatDate } from '../lib/utils';
+import { formatDate, formatYear } from '../lib/utils';
 
 const SERVER = import.meta.env.VITE_SERVER_URL ?? 'http://localhost:5109';
 const GEN_COLORS = ['#f97316', '#eab308', '#22c55e', '#3b82f6', '#8b5cf6', '#ec4899'];
@@ -277,7 +277,7 @@ function PublicTreeCanvas({ nodes, edges }: PublicTreeCanvasProps) {
                 </text>
                 {node.date_of_birth && (
                   <text textAnchor="middle" y={NODE_R + 31} fontSize={9} fill="#a89a87">
-                    {new Date(node.date_of_birth).getFullYear()}
+                    {formatYear(node.date_of_birth)}
                   </text>
                 )}
               </g>

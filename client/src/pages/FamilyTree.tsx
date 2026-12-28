@@ -11,6 +11,7 @@ import { InviteModal } from '../components/family-tree/InviteModal';
 import { ShareModal } from '../components/family-tree/ShareModal';
 import { api } from '../lib/api';
 import { filterSubtree } from '../lib/familyLayout';
+import { formatYear } from '../lib/utils';
 import { useSocket } from '../contexts/SocketContext';
 import type { FamilyNode, Relationship, Branch } from '../types';
 
@@ -161,7 +162,7 @@ export function FamilyTree() {
                           </div>
                           <div className="flex-1 min-w-0">
                             <p className="text-sm text-gray-800 dark:text-gray-100 truncate">{n.name}</p>
-                            {n.date_of_birth && <p className="text-xs text-gray-400">{new Date(n.date_of_birth).getFullYear()}</p>}
+                            {n.date_of_birth && <p className="text-xs text-gray-400">{formatYear(n.date_of_birth)}</p>}
                           </div>
                           {highlightUserId === n.user_id && <span className="text-amber-500 text-xs">✓</span>}
                         </div>

@@ -9,14 +9,13 @@ import { useCall } from '../../contexts/CallContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { useSocket } from '../../contexts/SocketContext';
 import { api } from '../../lib/api';
-import { mediaUrl } from '../../lib/utils';
+import { mediaUrl, formatYear } from '../../lib/utils';
 import { useToast } from '../ui/Toast';
 
 const GEN_COLORS = ['#f97316', '#eab308', '#22c55e', '#3b82f6', '#8b5cf6', '#ec4899'];
 
-/** Lý do lỗi để hiện cho người dùng; lỗi mạng của fetch ("Failed to fetch") đổi sang tiếng Việt. */
+/** Lý do lỗi để hiện cho người dùng (lib/api đã đổi lỗi mạng và lỗi HTTP sang tiếng Việt). */
 function errorDetail(err: unknown): string {
-  if (err instanceof TypeError) return 'không kết nối được máy chủ';
   return err instanceof Error && err.message ? err.message : 'lỗi không xác định';
 }
 
@@ -336,7 +335,7 @@ export function TreeCanvas({ nodes, edges, onRelationChanged, highlightUserId }:
                 </text>
                 {node.date_of_birth && (
                   <text textAnchor="middle" y={NODE_R + 31} fontSize={9} fill="#a89a87">
-                    {new Date(node.date_of_birth).getFullYear()}
+                    {formatYear(node.date_of_birth)}
                   </text>
                 )}
               </g>

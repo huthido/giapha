@@ -68,6 +68,12 @@ export function formatDate(dateStr: string): string {
   return parseServerDate(dateStr).toLocaleDateString('vi-VN');
 }
 
+/** Năm của một ngày do server trả về (ví dụ năm sinh); chuỗi rỗng nếu không đọc được. */
+export function formatYear(dateStr: string): string {
+  const year = parseServerDate(dateStr).getFullYear();
+  return Number.isNaN(year) ? '' : String(year);
+}
+
 export function formatDuration(seconds: number): string {
   const m = Math.floor(seconds / 60);
   const s = seconds % 60;
