@@ -57,20 +57,16 @@ function markConfirmed(clientId: string) {
 }
 
 /**
- * Ghép danh sách vừa tải với những tin đang có trên màn hình mà danh sách đó không chứa:
- * tin tới qua socket/ack trong lúc đang tải (không được để kết quả tải ghi đè mất), và tin
- * cũ hơn trang vừa tải.
+ * Danh sách vừa tải (trang tin mới nhất) THAY cho danh sách đang hiện, chỉ giữ thêm những tin
+ * tới qua socket/ack trong lúc đang tải mà trang đó chưa kịp chứa. Tin cũ hơn trang vừa tải
+ * thì bỏ: sau một lần mất kết nối dài, giữa chúng và trang mới có thể thiếu tin, ghép vào
+ * sẽ thành một mạch trông liền mà thực ra hổng ở giữa.
  */
 function mergeLoaded(loaded: Message[], current: Message[]): Message[] {
+  if (loaded.length === 0) return current;
   const ids = new Set(loaded.map(m => m.id));
-  const rest = current.filter(m => !ids.has(m.id));
-  if (rest.length === 0 || loaded.length === 0) return loaded.length ? loaded : rest;
-  const first = loaded[0].created_at;
-  return [
-    ...rest.filter(m => m.created_at < first),
-    ...loaded,
-    ...rest.filter(m => m.created_at >= first),
-  ];
+  const last = loaded[loaded.length - 1].created_at;
+  return [...loaded, ...current.filter(m => !ids.has(m.id) && m.created_at >= last)];
 }
 
 /** Thêm tin vào danh sách, bỏ qua nếu đã có (tin có thể tới qua cả ack lẫn `new-message`). */
