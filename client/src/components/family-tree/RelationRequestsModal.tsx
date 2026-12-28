@@ -46,7 +46,13 @@ export function RelationRequestsModal({ open, onClose, onAccepted }: Props) {
       setReceived(r => r.filter(x => x.id !== id));
       onAccepted();
       showToast('Đã chấp nhận quan hệ', 'success');
-    } catch (e) { showToast(e instanceof Error ? e.message : 'Có lỗi xảy ra', 'error'); }
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : 'Có lỗi xảy ra', 'error');
+      // Yêu cầu có thể vừa bị đóng hoặc bị thay thế: tải lại danh sách và cây để không
+      // còn hiện mục đã hết hiệu lực
+      load();
+      onAccepted();
+    }
     setLoading(false);
   };
 
@@ -55,7 +61,10 @@ export function RelationRequestsModal({ open, onClose, onAccepted }: Props) {
       await api.put(`/family/requests/${id}/reject`, {});
       setReceived(r => r.filter(x => x.id !== id));
       showToast('Đã từ chối yêu cầu', 'success');
-    } catch (e) { showToast(e instanceof Error ? e.message : 'Có lỗi xảy ra', 'error'); }
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : 'Có lỗi xảy ra', 'error');
+      load();
+    }
   };
 
   const tabBtn = (t: 'received' | 'sent', label: string, count: number) => (

@@ -236,17 +236,28 @@ function canAnswerRequest(actor: string | undefined, toUserId: string): boolean 
 }
 
 /**
- * Loại quan hệ của dòng chiều ngược (a→b) đi cặp với dòng (b→a, `type`).
- * null nếu không xác định được dòng nào là cặp của nó.
+ * Tìm dòng chiều ngược (a→b) đi cặp với dòng (b→a, `type`).
+ * - `type` khác null: đã xác định được dòng cặp.
+ * - `ambiguous`: có nhiều dòng a→b mà không dòng nào khớp → KHÔNG được đoán; nơi gọi phải
+ *   từ chối thao tác, nếu không sẽ sửa/xoá nhầm dòng của một quan hệ khác giữa hai người.
+ * - cả hai đều "không": hoàn toàn không có dòng chiều ngược.
  */
-function pairedReverseType(a: string, b: string, type: string): string | null {
+function findPairedReverse(a: string, b: string, type: string): { type: string | null; ambiguous: boolean } {
   const rows = db.prepare(
     'SELECT relation_type FROM relationships WHERE user_id = ? AND related_user_id = ?'
   ).all(a, b) as { relation_type: string }[];
   const expected = DIRECT_REVERSE[type];
-  if (expected && rows.some(r => r.relation_type === expected)) return expected;
-  return rows.length === 1 ? rows[0].relation_type : null;
+  if (expected && rows.some(r => r.relation_type === expected)) return { type: expected, ambiguous: false };
+  // Bảng suy chiều ngược không đối xứng (vd. "anh họ" → "em họ" nhưng "em họ" → "anh họ/chị họ"),
+  // nên thử cả chiều kia: dòng a→b nào mà chiều ngược CỦA NÓ chính là `type`.
+  const back = rows.filter(r => (DIRECT_REVERSE[r.relation_type] ?? r.relation_type) === type);
+  if (back.length === 1) return { type: back[0].relation_type, ambiguous: false };
+  if (rows.length === 1) return { type: rows[0].relation_type, ambiguous: false };
+  return { type: null, ambiguous: rows.length > 1 };
 }
+
+const AMBIGUOUS_REVERSE_ERROR =
+  'Hai người này có nhiều quan hệ và không xác định được dòng chiều ngược của quan hệ này. Hãy xoá quan hệ này rồi khai lại.';
 
 /**
  * Tạo (hoặc gửi lại) yêu cầu xác nhận quan hệ "`to` là <relationType> của `from`".
@@ -402,6 +413,17 @@ router.put('/relationships/:id', verifyJWT, (req: AuthRequest, res: Response): v
 
   const reverse = DIRECT_REVERSE[relation_type] || relation_type;
 
+  // Dòng chiều ngược đang đi cặp với quan hệ này. Không xác định được thì dừng ở đây,
+  // không sửa nửa vời một chiều rồi báo thành công.
+  const paired = findPairedReverse(rel.related_user_id, rel.user_id, rel.relation_type);
+  if (paired.ambiguous) {
+    console.warn(
+      `[family] không xác định được dòng chiều ngược của quan hệ ${rel.id} ` +
+      `(${rel.user_id} → ${rel.related_user_id}, "${rel.relation_type}")`
+    );
+    res.status(409).json({ error: AMBIGUOUS_REVERSE_ERROR }); return;
+  }
+
   // Cùng luật với POST: đổi thẳng chỉ khi là admin hoặc người gọi đại diện cả hai bên.
   // Nếu không, bên kia phải đồng ý; quan hệ cũ giữ nguyên cho tới lúc đó.
   if (!admin && !(controlsProfile(me, subject) && controlsProfile(me, related))) {
@@ -409,9 +431,10 @@ router.put('/relationships/:id', verifyJWT, (req: AuthRequest, res: Response): v
     if (controlsProfile(me, subject)) {
       result = createRelationRequest(subject, related, relation_type, null, reverse, rel.relation_type);
     } else {
-      // Người gọi ở phía `related`: yêu cầu đi theo chiều related → subject
-      const currentReverse = pairedReverseType(related.id, subject.id, rel.relation_type);
-      result = createRelationRequest(related, subject, reverse, null, relation_type, currentReverse);
+      // Người gọi ở phía `related`: yêu cầu đi theo chiều related → subject, thay cho dòng
+      // chiều ngược hiện tại. Không có dòng đó thì không biết phải thay cái gì.
+      if (!paired.type) { res.status(409).json({ error: AMBIGUOUS_REVERSE_ERROR }); return; }
+      result = createRelationRequest(related, subject, reverse, null, relation_type, paired.type);
     }
     if (result === 'exists') { res.status(409).json({ error: 'Quan hệ này đã có trên cây' }); return; }
     if (result === 'duplicate') { res.status(409).json({ error: 'Yêu cầu này đã được gửi, đang chờ xác nhận' }); return; }
@@ -426,7 +449,7 @@ router.put('/relationships/:id', verifyJWT, (req: AuthRequest, res: Response): v
 
   // Chỉ đụng tới đúng dòng chiều ngược đi cặp với quan hệ này. Hai người có thể có nhiều
   // quan hệ (vd. vừa là vợ vừa là em họ) — không được đổi lẫn sang dòng của quan hệ khác.
-  const oldReverse = pairedReverseType(rel.related_user_id, rel.user_id, rel.relation_type);
+  const oldReverse = paired.type;
   db.transaction(() => {
     db.prepare('UPDATE relationships SET relation_type = ? WHERE id = ?').run(relation_type, rel.id);
     if (oldReverse && oldReverse !== reverse) {
@@ -573,15 +596,29 @@ router.put('/requests/:id/accept', verifyJWT, (req: AuthRequest, res: Response):
   const outcome = db.transaction((): 'accepted' | 'stale' => {
     if (rq.replaces_type) {
       // Yêu cầu đổi loại quan hệ: bỏ cặp dòng cũ rồi mới ghi cặp mới.
-      const oldReverse = pairedReverseType(rq.to_user_id, rq.from_user_id, rq.replaces_type);
-      const removed = deleteRel.run(rq.from_user_id, rq.to_user_id, rq.replaces_type).changes;
-      if (removed === 0) {
-        // Quan hệ cần đổi đã bị xoá hoặc đã đổi sang loại khác từ lúc gửi yêu cầu:
-        // không ghi gì cả (ghi là làm sống lại quan hệ đã xoá), đóng yêu cầu lại.
+      const stillThere = db.prepare(
+        'SELECT 1 FROM relationships WHERE user_id = ? AND related_user_id = ? AND relation_type = ?'
+      ).get(rq.from_user_id, rq.to_user_id, rq.replaces_type);
+      const paired = findPairedReverse(rq.to_user_id, rq.from_user_id, rq.replaces_type);
+      if (!stillThere || paired.ambiguous) {
+        // Quan hệ cần đổi đã bị xoá / đã đổi sang loại khác từ lúc gửi yêu cầu, hoặc không còn
+        // xác định được dòng chiều ngược của nó: không ghi gì cả (ghi là làm sống lại quan hệ
+        // đã xoá hoặc để hai chiều lệch nhau). Đóng yêu cầu và báo cho bên gửi biết.
         db.prepare('UPDATE relationship_requests SET status = ? WHERE id = ?').run('cancelled', rq.id);
+        for (const recipient of notify) {
+          db.prepare(
+            `INSERT INTO notifications (id, user_id, type, title, body, data) VALUES (?, ?, 'relation_request_closed', ?, ?, ?)`
+          ).run(
+            uuidv4(), recipient,
+            'Yêu cầu đổi quan hệ đã bị đóng',
+            `Yêu cầu đổi quan hệ với ${toName} thành "${rq.relation_type}" không còn áp dụng được vì quan hệ đã thay đổi. Hãy gửi lại nếu vẫn cần.`,
+            JSON.stringify({ request_id: rq.id }),
+          );
+        }
         return 'stale';
       }
-      if (oldReverse) deleteRel.run(rq.to_user_id, rq.from_user_id, oldReverse);
+      deleteRel.run(rq.from_user_id, rq.to_user_id, rq.replaces_type);
+      if (paired.type) deleteRel.run(rq.to_user_id, rq.from_user_id, paired.type);
     }
     db.prepare('UPDATE relationship_requests SET status = ? WHERE id = ?').run('accepted', rq.id);
     insertRel.run(uuidv4(), rq.from_user_id, rq.to_user_id, rq.relation_type);
@@ -598,7 +635,13 @@ router.put('/requests/:id/accept', verifyJWT, (req: AuthRequest, res: Response):
     return 'accepted';
   })();
   if (outcome === 'stale') {
-    res.status(409).json({ error: 'Quan hệ này đã thay đổi từ lúc gửi yêu cầu. Hãy nhờ người kia gửi lại yêu cầu.' });
+    console.warn(`[family] yêu cầu đổi quan hệ ${rq.id} đã lỗi thời, đã đóng`);
+    for (const recipient of notify) {
+      _io?.to(`user:${recipient}`).emit('notification', { type: 'relation_request_closed' });
+    }
+    res.status(409).json({
+      error: 'Quan hệ này đã thay đổi từ lúc gửi yêu cầu nên yêu cầu đã được đóng. Người gửi đã được báo để gửi lại nếu cần.',
+    });
     return;
   }
   for (const recipient of notify) {

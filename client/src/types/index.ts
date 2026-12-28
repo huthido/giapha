@@ -78,6 +78,8 @@ export interface Message {
   type: 'text' | 'image' | 'video' | 'file' | 'call';
   read_by: string;
   created_at: string;
+  /** Mã do máy người gửi tự sinh; chỉ có trên tin vừa gửi qua socket, không lưu trong DB */
+  client_id?: string;
 }
 
 export interface Conversation {

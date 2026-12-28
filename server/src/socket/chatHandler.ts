@@ -6,18 +6,20 @@ import { onSafe } from '../lib/safe';
 export const MAX_MESSAGE_LENGTH = 10_000;
 
 // Chống lưu trùng khi client gửi lại một tin mà nó chưa nhận được xác nhận (ack bị mất,
-// mạng chập chờn): mỗi tin mang một `clientId`, server nhớ các id vừa lưu trong ít phút.
+// mạng chập chờn): mỗi tin mang một `clientId`, server nhớ tin vừa lưu trong ít phút và
+// trả lại đúng tin đó khi nhận lại cùng `clientId`.
 const CLIENT_ID_TTL_MS = 5 * 60_000;
-const recentClientIds = new Map<string, number>();   // `${userId}:${clientId}` → thời điểm lưu
+const MAX_REMEMBERED_SENDS = 5_000;
+const recentSends = new Map<string, { at: number; message: unknown }>();   // `${userId}:${clientId}`
 
-function rememberClientId(key: string) {
+function rememberSend(key: string, message: unknown) {
   const now = Date.now();
-  // Map giữ thứ tự chèn nên các mục cũ nhất nằm đầu: dọn tới mục còn hạn thì dừng
-  for (const [k, at] of recentClientIds) {
-    if (now - at <= CLIENT_ID_TTL_MS) break;
-    recentClientIds.delete(k);
+  // Map giữ thứ tự chèn nên mục cũ nhất nằm đầu: dọn mục hết hạn, và chặn trên tổng số mục
+  for (const [k, entry] of recentSends) {
+    if (now - entry.at <= CLIENT_ID_TTL_MS && recentSends.size < MAX_REMEMBERED_SENDS) break;
+    recentSends.delete(k);
   }
-  recentClientIds.set(key, now);
+  recentSends.set(key, { at: now, message });
 }
 
 export function isConversationMember(convId: unknown, userId: string): convId is string {
@@ -43,7 +45,7 @@ export function registerChatHandlers(io: Server, socket: Socket, userId: string)
     content?: unknown;
     clientId?: unknown;
   } | undefined, ack?: unknown) => {
-    const reply = (result: { ok: true } | { ok: false; error: string }) => {
+    const reply = (result: { ok: true; message: unknown } | { ok: false; error: string }) => {
       if (typeof ack === 'function') ack(result);
     };
 
@@ -66,13 +68,15 @@ export function registerChatHandlers(io: Server, socket: Socket, userId: string)
       return;
     }
 
-    const clientKey = typeof data?.clientId === 'string' && data.clientId && data.clientId.length <= 64
-      ? `${userId}:${data.clientId}`
+    const clientId = typeof data?.clientId === 'string' && data.clientId && data.clientId.length <= 64
+      ? data.clientId
       : null;
-    const savedAt = clientKey ? recentClientIds.get(clientKey) : undefined;
-    if (savedAt !== undefined && Date.now() - savedAt <= CLIENT_ID_TTL_MS) {
-      // Tin này đã được lưu ở lần gửi trước; chỉ xác nhận lại, không lưu thêm bản nữa
-      reply({ ok: true });
+    const clientKey = clientId ? `${userId}:${clientId}` : null;
+    const saved = clientKey ? recentSends.get(clientKey) : undefined;
+    if (saved && Date.now() - saved.at <= CLIENT_ID_TTL_MS) {
+      // Tin này đã được lưu ở lần gửi trước: không lưu thêm bản nữa, nhưng trả lại chính tin
+      // đó để người gửi vẫn thấy nó (lần trước có thể họ đã rớt mạng trước khi nhận được).
+      reply({ ok: true, message: saved.message });
       return;
     }
 
@@ -92,9 +96,11 @@ export function registerChatHandlers(io: Server, socket: Socket, userId: string)
       return;
     }
 
-    if (clientKey) rememberClientId(clientKey);
-    io.to(`conv:${convId}`).emit('new-message', message);
-    reply({ ok: true });
+    // Kèm `client_id` để máy người gửi nhận ra đây là tin mình vừa gửi
+    const outgoing = clientId ? { ...(message as object), client_id: clientId } : message;
+    if (clientKey) rememberSend(clientKey, outgoing);
+    io.to(`conv:${convId}`).emit('new-message', outgoing);
+    reply({ ok: true, message: outgoing });
   });
 
   onSafe(socket, 'typing', (data: { convId?: unknown } | undefined) => {
