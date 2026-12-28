@@ -114,26 +114,24 @@ export function AddMemberModal({ open, onClose, onAdded, existingNodes }: AddMem
   }));
 
   const relatedNodeData = existingNodes.find(n => n.id === relatedNode);
-  const willRequest = !isAdmin && selectedUser !== me?.id;
+  // Người không phải admin: server tự quyết định ghi thẳng (hồ sơ do mình tạo)
+  // hay gửi yêu cầu để người kia xác nhận.
+  const mayRequest = !isAdmin;
 
   const handleSubmit = async () => {
     if (!selectedUser || !relatedNode) { showToast('Chọn đủ thông tin', 'error'); return; }
     if (selectedUser === relatedNodeData?.user_id) { showToast('Không thể tạo quan hệ với chính mình', 'error'); return; }
     setLoading(true);
     try {
-      if (willRequest) {
-        await api.post('/family/requests', {
-          to_user_id: relatedNodeData?.user_id,
-          relation_type: relationType,
-          message: message.trim() || undefined,
-        });
+      const res = await api.post<{ requested?: boolean }>('/family/relationships', {
+        user_id: selectedUser,
+        related_user_id: relatedNodeData?.user_id,
+        relation_type: relationType,
+        message: message.trim() || undefined,
+      });
+      if (res.requested) {
         showToast('Đã gửi yêu cầu quan hệ — chờ xác nhận', 'success');
       } else {
-        await api.post('/family/relationships', {
-          user_id: selectedUser,
-          related_user_id: relatedNodeData?.user_id,
-          relation_type: relationType,
-        });
         showToast('Đã thêm quan hệ thành công', 'success');
         onAdded();
       }
@@ -176,7 +174,7 @@ export function AddMemberModal({ open, onClose, onAdded, existingNodes }: AddMem
           </select>
         </div>
 
-        {willRequest && selectedUser && relatedNode && (
+        {mayRequest && selectedUser && relatedNode && (
           <>
             <div>
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5">
@@ -189,7 +187,7 @@ export function AddMemberModal({ open, onClose, onAdded, existingNodes }: AddMem
             <div className="flex items-start gap-2 p-3 bg-blue-50 dark:bg-blue-950/30 rounded-xl text-xs text-blue-700 dark:text-blue-300">
               <Send size={14} className="mt-0.5 shrink-0" />
               <span>
-                Sẽ gửi yêu cầu đến <strong>{relatedNodeData?.name}</strong> để xác nhận quan hệ.
+                Nếu người kia không phải hồ sơ do bạn tạo, hệ thống sẽ gửi yêu cầu để họ xác nhận trước khi ghi vào cây.
               </span>
             </div>
           </>
@@ -197,10 +195,7 @@ export function AddMemberModal({ open, onClose, onAdded, existingNodes }: AddMem
 
         <button onClick={handleSubmit} disabled={loading || !selectedUser || !relatedNode}
           className="w-full py-3.5 bg-amber-500 hover:bg-amber-600 active:bg-amber-700 disabled:opacity-50 text-white font-medium rounded-xl text-sm transition-colors min-h-[52px] touch-manipulation flex items-center justify-center gap-2">
-          {loading ? 'Đang xử lý...' : willRequest
-            ? <><Send size={16} /> Gửi yêu cầu</>
-            : <><Plus size={16} /> Thêm quan hệ</>
-          }
+          {loading ? 'Đang xử lý...' : <><Plus size={16} /> Thêm quan hệ</>}
         </button>
       </div>
     </Modal>

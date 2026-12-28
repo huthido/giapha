@@ -4,6 +4,7 @@ import { v4 as uuidv4 } from 'uuid';
 import rateLimit from 'express-rate-limit';
 import db from '../db/database';
 import { signJWT, verifyJWT, AuthRequest } from '../middleware/auth';
+import { asyncHandler } from '../lib/safe';
 
 const router = Router();
 
@@ -18,8 +19,9 @@ const authLimiter = rateLimit({
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-router.post('/register', authLimiter, async (req: Request, res: Response): Promise<void> => {
-  const { name, email, password } = req.body;
+router.post('/register', authLimiter, asyncHandler(async (req: Request, res: Response): Promise<void> => {
+  const { email, password } = req.body ?? {};
+  const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
   if (!name || !email || !password) {
     res.status(400).json({ error: 'Thiếu thông tin bắt buộc' });
     return;
@@ -42,9 +44,18 @@ router.post('/register', authLimiter, async (req: Request, res: Response): Promi
   // The very first registered account becomes the family-tree admin.
   const userCount = (db.prepare('SELECT COUNT(*) as n FROM users').get() as { n: number }).n;
   const role = userCount === 0 ? 'admin' : 'member';
-  db.prepare(
-    'INSERT INTO users (id, name, email, password, role) VALUES (?, ?, ?, ?, ?)'
-  ).run(id, name, email, hashed, role);
+  try {
+    db.prepare(
+      'INSERT INTO users (id, name, email, password, role) VALUES (?, ?, ?, ?, ?)'
+    ).run(id, name, email, hashed, role);
+  } catch (err) {
+    // Hai yêu cầu đăng ký cùng email chạy song song: cái sau vướng UNIQUE
+    if ((err as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE') {
+      res.status(409).json({ error: 'Email đã được sử dụng' });
+      return;
+    }
+    throw err;
+  }
 
   const nodeId = uuidv4();
   db.prepare(
@@ -54,11 +65,11 @@ router.post('/register', authLimiter, async (req: Request, res: Response): Promi
   const token = signJWT(id);
   const user = db.prepare('SELECT id, name, email, role, avatar, bio, date_of_birth, phone, address, cover_photo FROM users WHERE id = ?').get(id);
   res.status(201).json({ token, user });
-});
+}));
 
-router.post('/login', authLimiter, async (req: Request, res: Response): Promise<void> => {
-  const { email, password } = req.body;
-  if (!email || !password) {
+router.post('/login', authLimiter, asyncHandler(async (req: Request, res: Response): Promise<void> => {
+  const { email, password } = req.body ?? {};
+  if (typeof email !== 'string' || typeof password !== 'string' || !email || !password) {
     res.status(400).json({ error: 'Thiếu email hoặc mật khẩu' });
     return;
   }
@@ -75,7 +86,7 @@ router.post('/login', authLimiter, async (req: Request, res: Response): Promise<
   const token = signJWT(user.id);
   const { password: _pw, ...safeUser } = user;
   res.json({ token, user: safeUser });
-});
+}));
 
 router.get('/me', verifyJWT, (req: AuthRequest, res: Response): void => {
   const user = db.prepare(

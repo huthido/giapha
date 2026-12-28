@@ -32,32 +32,54 @@ router.get('/', verifyJWT, (req: AuthRequest, res: Response): void => {
 });
 
 router.post('/', verifyJWT, (req: AuthRequest, res: Response): void => {
-  const { type = 'direct', memberIds, name } = req.body;
-  if (!memberIds?.length) { res.status(400).json({ error: 'Cần có thành viên' }); return; }
+  const { memberIds, name } = req.body ?? {};
+  const type = req.body?.type === 'group' ? 'group' : 'direct';
+  if (!Array.isArray(memberIds) || !memberIds.length || !memberIds.every(m => typeof m === 'string' && m)) {
+    res.status(400).json({ error: 'Cần có thành viên' }); return;
+  }
+  if (name != null && typeof name !== 'string') {
+    res.status(400).json({ error: 'Tên nhóm không hợp lệ' }); return;
+  }
 
-  const allMembers: string[] = [...new Set([req.userId!, ...memberIds])];
+  const allMembers: string[] = [...new Set([req.userId!, ...(memberIds as string[])])];
+  if (allMembers.length < 2) {
+    res.status(400).json({ error: 'Cần chọn ít nhất một người khác' }); return;
+  }
+  // Chat riêng luôn đúng hai người — không cho kèm người thứ ba vào hội thoại "riêng"
+  if (type === 'direct' && allMembers.length !== 2) {
+    res.status(400).json({ error: 'Chat riêng chỉ gồm hai người. Hãy tạo nhóm nếu muốn thêm người.' }); return;
+  }
+  const known = db.prepare(
+    `SELECT COUNT(*) AS n FROM users WHERE id IN (${allMembers.map(() => '?').join(',')})`
+  ).get(...allMembers) as { n: number };
+  if (known.n !== allMembers.length) {
+    res.status(400).json({ error: 'Có thành viên không tồn tại' }); return;
+  }
 
-  if (type === 'direct' && allMembers.length === 2) {
+  if (type === 'direct') {
+    // Chỉ dùng lại hội thoại riêng có ĐÚNG hai người này
     const existing = db.prepare(
       `SELECT c.id FROM conversations c
        JOIN conversation_members cm1 ON c.id = cm1.conversation_id AND cm1.user_id = ?
        JOIN conversation_members cm2 ON c.id = cm2.conversation_id AND cm2.user_id = ?
-       WHERE c.type = 'direct'`
+       WHERE c.type = 'direct'
+         AND (SELECT COUNT(*) FROM conversation_members WHERE conversation_id = c.id) = 2`
     ).get(allMembers[0], allMembers[1]) as any;
     if (existing) { res.json({ id: existing.id, existing: true }); return; }
   }
 
   const id = uuidv4();
-  db.prepare(
-    'INSERT INTO conversations (id, name, type, created_by) VALUES (?, ?, ?, ?)'
-  ).run(id, name || null, type, req.userId);
-
   const insertMember = db.prepare(
     'INSERT INTO conversation_members (conversation_id, user_id, role) VALUES (?, ?, ?)'
   );
-  for (const uid of allMembers) {
-    insertMember.run(id, uid, uid === req.userId ? 'admin' : 'member');
-  }
+  db.transaction(() => {
+    db.prepare(
+      'INSERT INTO conversations (id, name, type, created_by) VALUES (?, ?, ?, ?)'
+    ).run(id, type === 'group' ? (name?.trim() || null) : null, type, req.userId);
+    for (const uid of allMembers) {
+      insertMember.run(id, uid, uid === req.userId ? 'admin' : 'member');
+    }
+  })();
 
   const conv = db.prepare('SELECT * FROM conversations WHERE id = ?').get(id) as any;
   const members = db.prepare(

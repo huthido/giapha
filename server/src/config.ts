@@ -24,6 +24,20 @@ export const JWT_EXPIRES_IN   = process.env.JWT_EXPIRES_IN || '30d';
 export const SERVER_BASE      = process.env.SERVER_BASE || `http://localhost:${PORT}`;
 export const SESSION_SECRET   = process.env.SESSION_SECRET || JWT_SECRET;
 
+// Số lớp reverse proxy đứng trước server (Express "trust proxy").
+// Bỏ trống / 0 = không tin header X-Forwarded-For (chạy dev trực tiếp).
+// Production qua Coolify là 2 (Traefik → nginx → server). Đặt lớn hơn số lớp
+// thật thì người dùng giả mạo được IP, nên chỉ nhận số nguyên, không nhận "true".
+function parseTrustProxy(raw: string | undefined): number | false {
+  if (!raw) return false;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0 || n > 10) {
+    throw new Error(`TRUST_PROXY phải là số nguyên từ 0 đến 10, nhận được: "${raw}"`);
+  }
+  return n === 0 ? false : n;
+}
+export const TRUST_PROXY = parseTrustProxy(process.env.TRUST_PROXY);
+
 // OAuth — optional; features are disabled if keys are missing
 export const GOOGLE_CLIENT_ID     = process.env.GOOGLE_CLIENT_ID     || '';
 export const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || '';

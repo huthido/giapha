@@ -7,7 +7,7 @@ import { ChatWindow } from '../components/chat/ChatWindow';
 import { Modal } from '../components/ui/Modal';
 import { Avatar } from '../components/ui/Avatar';
 import { api } from '../lib/api';
-import type { Conversation, User } from '../types';
+import type { Conversation, Message, User } from '../types';
 import { useSocket } from '../contexts/SocketContext';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../components/ui/Toast';
@@ -28,19 +28,20 @@ export function Chat() {
   useEffect(() => {
     api.get<Conversation[]>('/conversations').then(setConversations).catch(() => {});
     api.get<User[]>('/users').then(us => setUsers(us.filter(u => u.id !== user?.id))).catch(() => {});
-  }, []);
+  }, [user?.id]);
 
   useEffect(() => {
     const convId = searchParams.get('conv');
     if (convId && conversations.length > 0) {
       const found = conversations.find(c => c.id === convId);
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- mở hội thoại theo ?conv= trên URL
       if (found) setActiveConv(found);
     }
   }, [searchParams, conversations]);
 
   useEffect(() => {
     if (!socket) return;
-    socket.on('new-message', (msg: any) => {
+    const onNewMessage = (msg: Message) => {
       setConversations(prev =>
         prev.map(c =>
           c.id === msg.conversation_id
@@ -51,8 +52,10 @@ export function Chat() {
           (b.last_message_at || b.created_at) > (a.last_message_at || a.created_at) ? 1 : -1
         )
       );
-    });
-    return () => { socket.off('new-message'); };
+    };
+    socket.on('new-message', onNewMessage);
+    // Chỉ gỡ đúng listener của trang này — gỡ hết sẽ làm ChatWindow ngừng nhận tin
+    return () => { socket.off('new-message', onNewMessage); };
   }, [socket, activeConv]);
 
   const handleSelectConv = (conv: Conversation) => {
@@ -63,12 +66,12 @@ export function Chat() {
   const handleCreate = async () => {
     if (!selectedUsers.length) return;
     try {
-      const conv = await api.post<Conversation>('/conversations', {
+      const conv = await api.post<Conversation & { existing?: boolean }>('/conversations', {
         type: isGroup ? 'group' : 'direct',
         memberIds: selectedUsers,
         name: isGroup ? groupName || 'Nhóm mới' : undefined,
       });
-      if ('existing' in conv && (conv as any).existing) {
+      if (conv.existing) {
         const found = conversations.find(c => c.id === conv.id);
         if (found) { setActiveConv(found); setShowNewChat(false); return; }
       }
@@ -78,7 +81,7 @@ export function Chat() {
       if (newConv) setActiveConv(newConv);
       setShowNewChat(false);
       setSelectedUsers([]); setGroupName('');
-    } catch (err: any) { showToast(err.message, 'error'); }
+    } catch (err) { showToast(err instanceof Error ? err.message : 'Có lỗi xảy ra', 'error'); }
   };
 
   const inputClass = 'w-full px-3 py-2 border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-400 dark:focus:ring-amber-500';
@@ -112,7 +115,11 @@ export function Chat() {
         <div className="space-y-4">
           <div className="flex gap-2">
             {([false, true] as const).map(group => (
-              <button key={String(group)} onClick={() => setIsGroup(group)}
+              <button key={String(group)} onClick={() => {
+                setIsGroup(group);
+                // Chat riêng chỉ có một người kia: bỏ bớt lựa chọn thừa khi chuyển về
+                if (!group) setSelectedUsers(prev => prev.slice(0, 1));
+              }}
                 className={`flex-1 py-2 rounded-xl text-sm font-medium transition-colors ${
                   isGroup === group ? 'bg-amber-500 text-white' : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300'
                 }`}>
@@ -126,9 +133,10 @@ export function Chat() {
           )}
           <div className="max-h-52 overflow-y-auto border border-gray-200 dark:border-gray-700 rounded-xl divide-y divide-gray-50 dark:divide-gray-800">
             {users.map(u => (
-              <div key={u.id} onClick={() => setSelectedUsers(prev =>
-                prev.includes(u.id) ? prev.filter(id => id !== u.id) : [...prev, u.id]
-              )}
+              <div key={u.id} onClick={() => setSelectedUsers(prev => {
+                if (prev.includes(u.id)) return prev.filter(id => id !== u.id);
+                return isGroup ? [...prev, u.id] : [u.id];
+              })}
                 className={`flex items-center gap-3 px-3 py-2.5 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors ${selectedUsers.includes(u.id) ? 'bg-amber-50 dark:bg-amber-950/40' : ''}`}>
                 <Avatar src={u.avatar} name={u.name} size="sm" />
                 <span className="text-sm text-gray-700 dark:text-gray-200 flex-1">{u.name}</span>

@@ -82,6 +82,12 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_rel_req_from ON relationship_requests(from_user_id, status);
 `);
 
+// Migration: nhãn chiều ngược của yêu cầu quan hệ (để ghi đúng khi được chấp nhận)
+const relReqCols = db.prepare('PRAGMA table_info(relationship_requests)').all() as { name: string }[];
+if (!relReqCols.some(c => c.name === 'reverse_type')) {
+  db.exec('ALTER TABLE relationship_requests ADD COLUMN reverse_type TEXT');
+}
+
 // Migration: extended user profile fields
 const existingCols = (db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).map(c => c.name);
 const addIfMissing = (col: string, def: string) => {
@@ -126,6 +132,17 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_tree_share_token   ON tree_shares(token);
   CREATE INDEX IF NOT EXISTS idx_tree_share_creator ON tree_shares(created_by);
 `);
+
+// Migration: phạm vi của link chia sẻ ('all' | 'branch'), ghi lúc tạo.
+// branch_id là ON DELETE SET NULL nên không đủ để phân biệt "chia sẻ toàn cây"
+// với "chia sẻ một nhánh đã bị xoá".
+const shareCols = db.prepare('PRAGMA table_info(tree_shares)').all() as { name: string }[];
+if (!shareCols.some(c => c.name === 'scope')) {
+  db.exec(`
+    ALTER TABLE tree_shares ADD COLUMN scope TEXT;
+    UPDATE tree_shares SET scope = CASE WHEN branch_id IS NOT NULL THEN 'branch' ELSE 'all' END;
+  `);
+}
 
 // Migration: invite_tokens table
 db.exec(`

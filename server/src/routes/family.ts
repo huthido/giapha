@@ -6,6 +6,7 @@ import db from '../db/database';
 import { verifyJWT, isAdmin, AuthRequest } from '../middleware/auth';
 import { buildGraph, findPath, composePath } from '../lib/inferRelation';
 import { REVERSE, managedEmail, isManagedEmail } from '../lib/relations';
+import { asyncHandler } from '../lib/safe';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -163,63 +164,164 @@ router.put('/nodes/:id', verifyJWT, (req: AuthRequest, res: Response): void => {
   res.json({ ok: true });
 });
 
+/** Chiều ngược mặc định khi ghi một quan hệ: nếu B là <X> của A thì A là <DIRECT_REVERSE[X]> của B. */
+const DIRECT_REVERSE: Record<string, string> = {
+  // Cha mẹ – Con
+  'cha': 'con', 'mẹ': 'con', 'cha/mẹ': 'con',
+  'con trai': 'cha/mẹ', 'con gái': 'cha/mẹ', 'con': 'cha/mẹ',
+  // Vợ chồng
+  'vợ': 'chồng', 'chồng': 'vợ',
+  // Anh chị em ruột
+  'anh': 'em', 'chị': 'em',
+  'em trai': 'anh/chị', 'em gái': 'anh/chị', 'em': 'anh/chị',
+  // Ông bà – Cháu
+  'ông': 'cháu', 'bà': 'cháu',
+  'cháu trai': 'ông/bà', 'cháu gái': 'ông/bà', 'cháu': 'ông/bà',
+  // Chú bác cô dì cậu (và vợ/chồng của họ)
+  'bác': 'cháu',
+  'chú': 'cháu', 'thím': 'cháu',
+  'cô': 'cháu', 'dượng': 'cháu',
+  'dì': 'cháu', 'cậu': 'cháu', 'mợ': 'cháu',
+  // Con dâu / Rể  →  bố/mẹ của vợ/chồng
+  'rể': 'bố vợ', 'dâu': 'bố chồng',
+  // Anh chị em vợ/chồng
+  'anh rể': 'em', 'em rể': 'anh/chị',
+  'chị dâu': 'em', 'em dâu': 'anh/chị',
+  // Anh chị em họ
+  'anh họ': 'em họ', 'chị họ': 'em họ', 'em họ': 'anh họ/chị họ',
+  // Bố mẹ vợ/chồng
+  'bố vợ': 'rể', 'mẹ vợ': 'rể',
+  'bố chồng': 'dâu', 'mẹ chồng': 'dâu',
+  // Quan hệ nuôi
+  'cha nuôi': 'con nuôi', 'mẹ nuôi': 'con nuôi',
+  'con nuôi': 'cha/mẹ nuôi', 'con trai nuôi': 'cha/mẹ nuôi', 'con gái nuôi': 'cha/mẹ nuôi',
+  'anh nuôi': 'em nuôi', 'chị nuôi': 'em nuôi',
+  'em nuôi': 'anh/chị nuôi', 'em trai nuôi': 'anh/chị nuôi', 'em gái nuôi': 'anh/chị nuôi',
+};
+
+type ProfileRef = { id: string; name: string; managed_by: string | null };
+
+function getProfileRef(userId: string): ProfileRef | undefined {
+  return db.prepare('SELECT id, name, managed_by FROM users WHERE id = ?').get(userId) as ProfileRef | undefined;
+}
+
+/** `actor` có toàn quyền với hồ sơ này không: là chính họ, hoặc là người đã tạo hồ sơ đó. */
+function controlsProfile(actor: string, profile: ProfileRef): boolean {
+  return profile.id === actor || profile.managed_by === actor;
+}
+
+/** Người được quyền trả lời yêu cầu gửi tới `toUserId`: chính họ, người quản lý hồ sơ đó, hoặc admin. */
+function canAnswerRequest(actor: string | undefined, toUserId: string): boolean {
+  if (!actor) return false;
+  if (actor === toUserId || isAdmin(actor)) return true;
+  return getProfileRef(toUserId)?.managed_by === actor;
+}
+
+/**
+ * Tạo (hoặc gửi lại) yêu cầu xác nhận quan hệ "`to` là <relationType> của `from`".
+ * `reverseType` là nhãn chiều ngược sẽ ghi khi yêu cầu được chấp nhận (bỏ trống = suy từ bảng).
+ * Trả 'duplicate' nếu đã có một yêu cầu y hệt đang chờ, 'exists' nếu quan hệ đã có sẵn.
+ */
+function createRelationRequest(
+  from: ProfileRef, to: ProfileRef, relationType: string,
+  message: string | null, reverseType: string | null,
+): { id: string } | 'duplicate' | 'exists' {
+  // Quan hệ này đã được ghi rồi → không cần xin xác nhận lại
+  const already = db.prepare(
+    'SELECT 1 FROM relationships WHERE user_id = ? AND related_user_id = ? AND relation_type = ?'
+  ).get(from.id, to.id, relationType);
+  if (already) return 'exists';
+
+  const existing = db.prepare(
+    'SELECT id, status FROM relationship_requests WHERE from_user_id = ? AND to_user_id = ? AND relation_type = ?'
+  ).get(from.id, to.id, relationType) as { id: string; status: string } | undefined;
+
+  let id: string;
+  if (existing) {
+    if (existing.status === 'pending') return 'duplicate';
+    // Yêu cầu cũ đã bị từ chối / đã xử lý xong → cho gửi lại trên chính dòng đó
+    id = existing.id;
+    db.prepare(
+      `UPDATE relationship_requests
+       SET status = 'pending', message = ?, reverse_type = ?, created_at = datetime('now') WHERE id = ?`
+    ).run(message, reverseType, id);
+  } else {
+    id = uuidv4();
+    db.prepare(`
+      INSERT INTO relationship_requests (id, from_user_id, to_user_id, relation_type, message, reverse_type)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(id, from.id, to.id, relationType, message, reverseType);
+  }
+
+  // Báo cho người nhận, và cho người quản lý hồ sơ đó (hồ sơ chưa tự đăng nhập được)
+  const recipients = new Set([to.id]);
+  if (to.managed_by && to.managed_by !== from.id) recipients.add(to.managed_by);
+  for (const recipient of recipients) {
+    const about = recipient === to.id ? 'bạn' : to.name;
+    _io?.to(`user:${recipient}`).emit('relation-request', { id, from_user_id: from.id, relation_type: relationType });
+    db.prepare(`
+      INSERT INTO notifications (id, user_id, type, title, body, data)
+      VALUES (?, ?, 'relation_request', ?, ?, ?)
+    `).run(
+      uuidv4(), recipient,
+      `Yêu cầu quan hệ từ ${from.name}`,
+      `${from.name} muốn khai báo ${about} là ${relationType} của họ`,
+      JSON.stringify({ request_id: id })
+    );
+  }
+  return { id };
+}
+
+// POST /family/relationships — khai "related_user_id là <relation_type> của user_id".
+// Ghi thẳng chỉ khi người gọi là admin, hoặc cả hai đầu là chính họ / hồ sơ do họ tạo.
+// Nếu đầu kia là người khác thì không ghi mà gửi yêu cầu để họ xác nhận (trả 202).
 router.post('/relationships', verifyJWT, (req: AuthRequest, res: Response): void => {
-  const { user_id, related_user_id, relation_type } = req.body;
-  if (!user_id || !related_user_id || !relation_type) {
+  const { user_id, related_user_id, message } = req.body ?? {};
+  const relation_type = typeof req.body?.relation_type === 'string' ? req.body.relation_type.trim() : '';
+  if (typeof user_id !== 'string' || typeof related_user_id !== 'string' || !user_id || !related_user_id || !relation_type) {
     res.status(400).json({ error: 'Thiếu thông tin' }); return;
   }
-  // You may only declare relationships that involve yourself, unless you're an admin.
-  if (!isAdmin(req.userId) && req.userId !== user_id && req.userId !== related_user_id) {
-    res.status(403).json({ error: 'Không có quyền' }); return;
+  if (user_id === related_user_id) {
+    res.status(400).json({ error: 'Không thể tạo quan hệ với chính mình' }); return;
+  }
+  const me = req.userId!;
+  const subject = getProfileRef(user_id);
+  const related = getProfileRef(related_user_id);
+  if (!subject || !related) { res.status(404).json({ error: 'Không tìm thấy thành viên' }); return; }
+
+  const reverse = DIRECT_REVERSE[relation_type] || relation_type;
+  const direct = isAdmin(me) || (controlsProfile(me, subject) && controlsProfile(me, related));
+
+  if (!direct) {
+    const note = typeof message === 'string' && message.trim() ? message.trim().slice(0, 500) : null;
+    let result: ReturnType<typeof createRelationRequest>;
+    if (user_id === me) {
+      result = createRelationRequest(subject, related, relation_type, note, reverse);
+    } else if (related_user_id === me) {
+      // Khai từ phía người kia: "tôi là <relation_type> của họ" → họ là <reverse> của tôi
+      result = createRelationRequest(related, subject, reverse, note, relation_type);
+    } else {
+      res.status(403).json({ error: 'Bạn chỉ khai được quan hệ của chính mình hoặc của hồ sơ do bạn tạo' }); return;
+    }
+    if (result === 'exists') {
+      res.status(409).json({ error: 'Quan hệ này đã có trên cây' }); return;
+    }
+    if (result === 'duplicate') {
+      res.status(409).json({ error: 'Yêu cầu này đã được gửi, đang chờ xác nhận' }); return;
+    }
+    res.status(202).json({ ok: true, requested: true, id: result.id });
+    return;
   }
 
-  const id1 = uuidv4();
-  const id2 = uuidv4();
-  const reverseMap: Record<string, string> = {
-    // Cha mẹ – Con
-    'cha': 'con', 'mẹ': 'con', 'cha/mẹ': 'con',
-    'con trai': 'cha/mẹ', 'con gái': 'cha/mẹ', 'con': 'cha/mẹ',
-    // Vợ chồng
-    'vợ': 'chồng', 'chồng': 'vợ',
-    // Anh chị em ruột
-    'anh': 'em', 'chị': 'em',
-    'em trai': 'anh/chị', 'em gái': 'anh/chị', 'em': 'anh/chị',
-    // Ông bà – Cháu
-    'ông': 'cháu', 'bà': 'cháu',
-    'cháu trai': 'ông/bà', 'cháu gái': 'ông/bà', 'cháu': 'ông/bà',
-    // Chú bác cô dì cậu (và vợ/chồng của họ)
-    'bác': 'cháu',
-    'chú': 'cháu', 'thím': 'cháu',
-    'cô': 'cháu', 'dượng': 'cháu',
-    'dì': 'cháu', 'cậu': 'cháu', 'mợ': 'cháu',
-    // Con dâu / Rể  →  bố/mẹ của vợ/chồng
-    'rể': 'bố vợ', 'dâu': 'bố chồng',
-    // Anh chị em vợ/chồng
-    'anh rể': 'em', 'em rể': 'anh/chị',
-    'chị dâu': 'em', 'em dâu': 'anh/chị',
-    // Anh chị em họ
-    'anh họ': 'em họ', 'chị họ': 'em họ', 'em họ': 'anh họ/chị họ',
-    // Bố mẹ vợ/chồng
-    'bố vợ': 'rể', 'mẹ vợ': 'rể',
-    'bố chồng': 'dâu', 'mẹ chồng': 'dâu',
-    // Quan hệ nuôi
-    'cha nuôi': 'con nuôi', 'mẹ nuôi': 'con nuôi',
-    'con nuôi': 'cha/mẹ nuôi', 'con trai nuôi': 'cha/mẹ nuôi', 'con gái nuôi': 'cha/mẹ nuôi',
-    'anh nuôi': 'em nuôi', 'chị nuôi': 'em nuôi',
-    'em nuôi': 'anh/chị nuôi', 'em trai nuôi': 'anh/chị nuôi', 'em gái nuôi': 'anh/chị nuôi',
-  };
-
-  try {
-    db.prepare('INSERT OR IGNORE INTO relationships (id, user_id, related_user_id, relation_type) VALUES (?, ?, ?, ?)')
-      .run(id1, user_id, related_user_id, relation_type);
-    const reverse = reverseMap[relation_type] || relation_type;
-    db.prepare('INSERT OR IGNORE INTO relationships (id, user_id, related_user_id, relation_type) VALUES (?, ?, ?, ?)')
-      .run(id2, related_user_id, user_id, reverse);
-    _io?.emit('family:updated');
-    res.status(201).json({ ok: true });
-  } catch (e: any) {
-    res.status(400).json({ error: e.message });
-  }
+  const insert = db.prepare(
+    'INSERT OR IGNORE INTO relationships (id, user_id, related_user_id, relation_type) VALUES (?, ?, ?, ?)'
+  );
+  db.transaction(() => {
+    insert.run(uuidv4(), user_id, related_user_id, relation_type);
+    insert.run(uuidv4(), related_user_id, user_id, reverse);
+  })();
+  _io?.emit('family:updated');
+  res.status(201).json({ ok: true, requested: false });
 });
 
 // GET /family/relationships/between/:targetUserId — list all QH from current user → target
@@ -316,35 +418,23 @@ router.post('/requests', verifyJWT, (req: AuthRequest, res: Response): void => {
   if (to_user_id === req.userId) {
     res.status(400).json({ error: 'Không thể gửi yêu cầu cho chính mình' }); return;
   }
-  const target = db.prepare('SELECT id, name FROM users WHERE id = ?').get(to_user_id) as { id: string; name: string } | undefined;
-  if (!target) { res.status(404).json({ error: 'Không tìm thấy người dùng' }); return; }
+  const target = typeof to_user_id === 'string' ? getProfileRef(to_user_id) : undefined;
+  const sender = getProfileRef(req.userId!);
+  if (!target || !sender) { res.status(404).json({ error: 'Không tìm thấy người dùng' }); return; }
+  if (typeof relation_type !== 'string') { res.status(400).json({ error: 'Thiếu thông tin' }); return; }
 
-  const id = uuidv4();
-  try {
-    db.prepare(`
-      INSERT INTO relationship_requests (id, from_user_id, to_user_id, relation_type, message)
-      VALUES (?, ?, ?, ?, ?)
-    `).run(id, req.userId, to_user_id, relation_type, message ?? null);
-  } catch {
-    res.status(409).json({ error: 'Yêu cầu này đã tồn tại' }); return;
-  }
-
-  // Notify target via socket
-  _io?.to(`user:${to_user_id}`).emit('relation-request', { id, from_user_id: req.userId, relation_type });
-
-  // Create a notification row
-  const sender = db.prepare('SELECT name FROM users WHERE id = ?').get(req.userId) as { name: string } | undefined;
-  db.prepare(`
-    INSERT INTO notifications (id, user_id, type, title, body, data)
-    VALUES (?, ?, 'relation_request', ?, ?, ?)
-  `).run(
-    uuidv4(), to_user_id,
-    `Yêu cầu quan hệ từ ${sender?.name ?? 'ai đó'}`,
-    `${sender?.name ?? 'Ai đó'} muốn khai báo bạn là ${relation_type} của họ`,
-    JSON.stringify({ request_id: id })
+  const result = createRelationRequest(
+    sender, target, relation_type,
+    typeof message === 'string' && message.trim() ? message.trim().slice(0, 500) : null,
+    null,
   );
-
-  res.status(201).json({ ok: true, id });
+  if (result === 'exists') {
+    res.status(409).json({ error: 'Quan hệ này đã có trên cây' }); return;
+  }
+  if (result === 'duplicate') {
+    res.status(409).json({ error: 'Yêu cầu này đã được gửi, đang chờ xác nhận' }); return;
+  }
+  res.status(201).json({ ok: true, id: result.id });
 });
 
 // GET /family/requests — lấy yêu cầu liên quan đến tôi
@@ -353,9 +443,10 @@ router.get('/requests', verifyJWT, (req: AuthRequest, res: Response): void => {
     SELECT rr.*, u.name as from_name, u.avatar as from_avatar
     FROM relationship_requests rr
     JOIN users u ON rr.from_user_id = u.id
-    WHERE rr.to_user_id = ? AND rr.status = 'pending'
+    WHERE (rr.to_user_id = ? OR rr.to_user_id IN (SELECT id FROM users WHERE managed_by = ?))
+      AND rr.status = 'pending'
     ORDER BY rr.created_at DESC
-  `).all(req.userId);
+  `).all(req.userId, req.userId);
 
   const sent = db.prepare(`
     SELECT rr.*, u.name as to_name, u.avatar as to_avatar
@@ -373,7 +464,7 @@ router.put('/requests/:id/accept', verifyJWT, (req: AuthRequest, res: Response):
   const rq = db.prepare('SELECT * FROM relationship_requests WHERE id = ?')
     .get(req.params.id) as any;
   if (!rq) { res.status(404).json({ error: 'Không tìm thấy yêu cầu' }); return; }
-  if (rq.to_user_id !== req.userId && !isAdmin(req.userId)) {
+  if (!canAnswerRequest(req.userId, rq.to_user_id)) {
     res.status(403).json({ error: 'Không có quyền' }); return;
   }
   if (rq.status !== 'pending') { res.status(400).json({ error: 'Yêu cầu đã được xử lý' }); return; }
@@ -397,7 +488,7 @@ router.put('/requests/:id/accept', verifyJWT, (req: AuthRequest, res: Response):
   db.prepare('UPDATE relationship_requests SET status = ? WHERE id = ?').run('accepted', rq.id);
   db.prepare('INSERT OR IGNORE INTO relationships (id, user_id, related_user_id, relation_type) VALUES (?, ?, ?, ?)')
     .run(uuidv4(), rq.from_user_id, rq.to_user_id, rq.relation_type);
-  const reverse = reverseMap[rq.relation_type] ?? rq.relation_type;
+  const reverse = rq.reverse_type ?? reverseMap[rq.relation_type] ?? rq.relation_type;
   db.prepare('INSERT OR IGNORE INTO relationships (id, user_id, related_user_id, relation_type) VALUES (?, ?, ?, ?)')
     .run(uuidv4(), rq.to_user_id, rq.from_user_id, reverse);
 
@@ -418,9 +509,10 @@ router.put('/requests/:id/reject', verifyJWT, (req: AuthRequest, res: Response):
   const rq = db.prepare('SELECT * FROM relationship_requests WHERE id = ?')
     .get(req.params.id) as any;
   if (!rq) { res.status(404).json({ error: 'Không tìm thấy yêu cầu' }); return; }
-  if (rq.to_user_id !== req.userId && !isAdmin(req.userId)) {
+  if (!canAnswerRequest(req.userId, rq.to_user_id)) {
     res.status(403).json({ error: 'Không có quyền' }); return;
   }
+  if (rq.status !== 'pending') { res.status(400).json({ error: 'Yêu cầu đã được xử lý' }); return; }
   db.prepare('UPDATE relationship_requests SET status = ? WHERE id = ?').run('rejected', rq.id);
   res.json({ ok: true });
 });
@@ -464,13 +556,16 @@ router.post('/children', verifyJWT, (req: AuthRequest, res: Response): void => {
 // POST /family/relatives — tạo tài khoản cho người thân bất kỳ.
 // Có email + password → tài khoản đăng nhập được ngay; không có → hồ sơ được quản lý
 // (giống /children) và có thể cấp đăng nhập sau qua PUT /relatives/:userId/credentials.
-router.post('/relatives', verifyJWT, async (req: AuthRequest, res: Response): Promise<void> => {
+router.post('/relatives', verifyJWT, asyncHandler(async (req: AuthRequest, res: Response): Promise<void> => {
   const { name, relation_type, date_of_birth, gender, email, password } = req.body as {
     name?: string; relation_type?: string; date_of_birth?: string;
     gender?: string; email?: string; password?: string;
   };
-  if (!name?.trim() || !relation_type) {
+  if (typeof name !== 'string' || !name.trim() || typeof relation_type !== 'string' || !relation_type) {
     res.status(400).json({ error: 'Thiếu tên hoặc loại quan hệ' }); return;
+  }
+  if ((date_of_birth != null && typeof date_of_birth !== 'string') || (gender != null && typeof gender !== 'string')) {
+    res.status(400).json({ error: 'Dữ liệu không hợp lệ' }); return;
   }
 
   const relativeId = uuidv4();
@@ -508,11 +603,11 @@ router.post('/relatives', verifyJWT, async (req: AuthRequest, res: Response): Pr
 
   _io?.emit('family:updated');
   res.status(201).json({ ok: true, user_id: relativeId, can_login: !!email });
-});
+}));
 
 // PUT /family/relatives/:userId/credentials — cấp email + mật khẩu cho tài khoản
 // được quản lý (chỉ người tạo hoặc admin; không dùng được để đổi mật khẩu tài khoản thật).
-router.put('/relatives/:userId/credentials', verifyJWT, async (req: AuthRequest, res: Response): Promise<void> => {
+router.put('/relatives/:userId/credentials', verifyJWT, asyncHandler(async (req: AuthRequest, res: Response): Promise<void> => {
   const target = db.prepare('SELECT id, email, managed_by FROM users WHERE id = ?')
     .get(req.params.userId) as { id: string; email: string; managed_by: string | null } | undefined;
   if (!target) { res.status(404).json({ error: 'Không tìm thấy người dùng' }); return; }
@@ -536,7 +631,7 @@ router.put('/relatives/:userId/credentials', verifyJWT, async (req: AuthRequest,
   const hashed = await bcrypt.hash(password, 10);
   db.prepare('UPDATE users SET email = ?, password = ? WHERE id = ?').run(email, hashed, target.id);
   res.json({ ok: true });
-});
+}));
 
 router.put('/nodes/:id/generation', verifyJWT, (req: AuthRequest, res: Response): void => {
   if (!canEditNode(String(req.params.id), req.userId)) {

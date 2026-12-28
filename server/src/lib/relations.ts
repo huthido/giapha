@@ -30,3 +30,48 @@ export function managedEmail(userId: string): string {
 export function isManagedEmail(email: string | null | undefined): boolean {
   return !!email && email.endsWith(MANAGED_EMAIL_SUFFIX);
 }
+
+// Dòng quan hệ `(user_id=U, related_user_id=R, relation_type=T)` nghĩa là "R là T của U".
+// Ba tập này phải khớp với client/src/lib/familyLayout.ts.
+const CHILD_TYPES  = new Set(['con trai', 'con gái', 'con', 'con trai nuôi', 'con gái nuôi', 'con nuôi']);
+const PARENT_TYPES = new Set(['cha/mẹ', 'cha', 'mẹ', 'cha nuôi', 'mẹ nuôi']);
+const SPOUSE_TYPES = new Set(['vợ', 'chồng']);
+
+/**
+ * Tập người thuộc một nhánh: người gốc, mọi hậu duệ (đệ quy qua con) và vợ/chồng
+ * của họ. Không kéo theo tổ tiên, anh chị em của gốc hay họ hàng bên vợ/chồng —
+ * cùng quy tắc với `filterSubtree` ở client, để link chia sẻ nhánh chỉ lộ đúng
+ * phần người tạo đã thấy.
+ */
+export function branchUserIds(
+  rootUserId: string,
+  edges: { user_id: string; related_user_id: string; relation_type: string }[],
+): Set<string> {
+  const childrenOf = new Map<string, Set<string>>();
+  const spousesOf  = new Map<string, Set<string>>();
+  const add = (m: Map<string, Set<string>>, k: string, v: string) => {
+    let set = m.get(k);
+    if (!set) { set = new Set(); m.set(k, set); }
+    set.add(v);
+  };
+  for (const e of edges) {
+    if (CHILD_TYPES.has(e.relation_type)) add(childrenOf, e.user_id, e.related_user_id);
+    else if (PARENT_TYPES.has(e.relation_type)) add(childrenOf, e.related_user_id, e.user_id);
+    else if (SPOUSE_TYPES.has(e.relation_type)) add(spousesOf, e.user_id, e.related_user_id);
+  }
+
+  const descendants = new Set<string>([rootUserId]);
+  const queue = [rootUserId];
+  while (queue.length) {
+    const uid = queue.shift()!;
+    for (const child of childrenOf.get(uid) ?? []) {
+      if (!descendants.has(child)) { descendants.add(child); queue.push(child); }
+    }
+  }
+
+  const included = new Set(descendants);
+  for (const uid of descendants) {
+    for (const spouse of spousesOf.get(uid) ?? []) included.add(spouse);
+  }
+  return included;
+}

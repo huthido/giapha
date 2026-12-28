@@ -9,17 +9,17 @@ const SELECT = `
   SELECT b.*, u.name as root_name, u.avatar as root_avatar
   FROM branches b
   JOIN users u ON b.root_user_id = u.id
-  ORDER BY b.created_at ASC
 `;
 
 router.get('/', verifyJWT, (_req: AuthRequest, res: Response): void => {
-  res.json(db.prepare(SELECT).all());
+  res.json(db.prepare(`${SELECT} ORDER BY b.created_at ASC`).all());
 });
 
 router.post('/', verifyJWT, (req: AuthRequest, res: Response): void => {
-  const { name, description, root_user_id } = req.body;
-  if (!name?.trim())     { res.status(400).json({ error: 'Cần có tên nhánh' }); return; }
-  if (!root_user_id)     { res.status(400).json({ error: 'Cần chọn thành viên gốc' }); return; }
+  const { name, description, root_user_id } = req.body ?? {};
+  if (typeof name !== 'string' || !name.trim()) { res.status(400).json({ error: 'Cần có tên nhánh' }); return; }
+  if (typeof root_user_id !== 'string' || !root_user_id) { res.status(400).json({ error: 'Cần chọn thành viên gốc' }); return; }
+  if (description != null && typeof description !== 'string') { res.status(400).json({ error: 'Dữ liệu không hợp lệ' }); return; }
   const root = db.prepare('SELECT id FROM users WHERE id = ?').get(root_user_id);
   if (!root)             { res.status(404).json({ error: 'Không tìm thấy thành viên' }); return; }
 

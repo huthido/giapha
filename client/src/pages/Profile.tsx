@@ -61,7 +61,7 @@ export function Profile() {
     try {
       const updated = await api.put<User>(`/users/${userId}`, form);
       setProfile(updated);
-      if (isMe) updateUser(updated);
+      if (isMe) updateUser({ ...me!, ...updated });
       setEditing(false);
       showToast('Đã cập nhật hồ sơ', 'success');
     } catch (err) { showToast((err as Error).message, 'error'); }

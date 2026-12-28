@@ -24,15 +24,20 @@ export function DragRelationModal({ open, onClose, fromNode, toNode, onAdded }: 
   const handleAdd = async () => {
     setLoading(true);
     try {
-      await api.post('/family/relationships', {
+      // Server ghi thẳng nếu được phép; nếu đầu kia là người khác thì gửi yêu cầu xác nhận
+      const res = await api.post<{ requested?: boolean }>('/family/relationships', {
         user_id: fromNode.user_id,
         related_user_id: toNode.user_id,
         relation_type: relationType,
       });
-      showToast('Đã thêm quan hệ', 'success');
-      onAdded();
+      if (res.requested) {
+        showToast('Đã gửi yêu cầu quan hệ — chờ người kia xác nhận', 'success');
+      } else {
+        showToast('Đã thêm quan hệ', 'success');
+        onAdded();
+      }
       onClose();
-    } catch (err: any) { showToast(err.message, 'error'); }
+    } catch (err) { showToast(err instanceof Error ? err.message : 'Có lỗi xảy ra', 'error'); }
     setLoading(false);
   };
 

@@ -9,6 +9,7 @@ import {
   GARAGE_SECRET_KEY, GARAGE_BUCKET, GARAGE_PUBLIC_URL,
   garageEnabled,
 } from '../config';
+import { UserInputError } from '../lib/safe';
 
 export const UPLOAD_DIR = path.join(process.cwd(), 'uploads');
 if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
@@ -42,7 +43,7 @@ const IMAGE_EXT  = /\.(jpe?g|png|gif|webp)$/i;
 const fileFilter = (_req: Express.Request, file: Express.Multer.File, cb: multer.FileFilterCallback) => {
   const extOk  = IMAGE_EXT.test(path.extname(file.originalname));
   const mimeOk = IMAGE_MIME.test(file.mimetype);
-  extOk && mimeOk ? cb(null, true) : cb(new Error('Chỉ hỗ trợ ảnh (JPEG, PNG, GIF, WebP)'));
+  extOk && mimeOk ? cb(null, true) : cb(new UserInputError('Chỉ hỗ trợ ảnh (JPEG, PNG, GIF, WebP)'));
 };
 
 export const upload = multer({

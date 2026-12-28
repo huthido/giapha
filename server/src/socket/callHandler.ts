@@ -1,48 +1,101 @@
 import { Server, Socket } from 'socket.io';
-import { v4 as uuidv4 } from 'uuid';
 import db from '../db/database';
+import { onSafe } from '../lib/safe';
+import { isConversationMember } from './chatHandler';
 
+/** convId → những người đang ở trong cuộc gọi của hội thoại đó. */
 const activeRooms = new Map<string, Set<string>>();
 
+/**
+ * Cuộc gọi đang đổ chuông: `${người gọi}|${người nhận}` → hội thoại + thời điểm.
+ * Server chỉ chuyển `call-accepted` / `call-declined` khi đúng là có cuộc gọi
+ * đang chờ giữa hai người — không cho ai tự "chấp nhận" một cuộc gọi không tồn tại.
+ */
+const ringing = new Map<string, { convId: string; at: number }>();
+const RING_TTL_MS = 90_000;
+
+const ringKey = (caller: string, callee: string) => `${caller}|${callee}`;
+
+function getRing(caller: string, callee: string): string | null {
+  const key = ringKey(caller, callee);
+  const ring = ringing.get(key);
+  if (!ring) return null;
+  if (Date.now() - ring.at > RING_TTL_MS) { ringing.delete(key); return null; }
+  return ring.convId;
+}
+
+function purgeExpiredRings() {
+  const now = Date.now();
+  for (const [key, ring] of ringing) {
+    if (now - ring.at > RING_TTL_MS) ringing.delete(key);
+  }
+}
+
+/** Hai người có đang ở chung một cuộc gọi không. */
+function inSameCall(a: string, b: string): boolean {
+  for (const room of activeRooms.values()) {
+    if (room.has(a) && room.has(b)) return true;
+  }
+  return false;
+}
+
+function leaveRoom(convId: string, userId: string) {
+  const room = activeRooms.get(convId);
+  if (!room) return;
+  room.delete(userId);
+  if (room.size === 0) activeRooms.delete(convId);
+}
+
 export function registerCallHandlers(io: Server, socket: Socket, userId: string) {
-  socket.on('call-user', (data: { to: string; convId: string; type: 'audio' | 'video' }) => {
-    // Only let a caller ring someone they actually share a conversation with.
-    const sharesConversation = db.prepare(
-      `SELECT 1 FROM conversation_members a
-       JOIN conversation_members b ON a.conversation_id = b.conversation_id
-       WHERE a.user_id = ? AND b.user_id = ? LIMIT 1`
-    ).get(userId, data.to);
-    if (!sharesConversation) return;
+  onSafe(socket, 'call-user', (data: { to?: unknown; convId?: unknown; type?: unknown } | undefined) => {
+    const to = data?.to;
+    const convId = data?.convId;
+    if (typeof to !== 'string' || to === userId) return;
+    // Chỉ gọi được người cùng nằm trong chính hội thoại này.
+    if (!isConversationMember(convId, userId) || !isConversationMember(convId, to)) return;
+    const type = data?.type === 'audio' ? 'audio' : 'video';
+
+    purgeExpiredRings();
+    ringing.set(ringKey(userId, to), { convId, at: Date.now() });
 
     const callerInfo = db.prepare('SELECT id, name, avatar FROM users WHERE id = ?').get(userId);
-    io.to(`user:${data.to}`).emit('incoming-call', {
-      from: userId,
-      caller: callerInfo,
-      convId: data.convId,
-      type: data.type,
-    });
+    io.to(`user:${to}`).emit('incoming-call', { from: userId, caller: callerInfo, convId, type });
   });
 
-  socket.on('call-accepted', (data: { to: string; convId: string }) => {
-    io.to(`user:${data.to}`).emit('call-accepted', { from: userId, convId: data.convId });
+  onSafe(socket, 'call-accepted', (data: { to?: unknown; convId?: unknown } | undefined) => {
+    const to = data?.to;
+    if (typeof to !== 'string') return;
+    // `to` phải là người đang gọi mình, đúng hội thoại đó.
+    const convId = getRing(to, userId);
+    if (!convId || convId !== data?.convId) return;
+    ringing.delete(ringKey(to, userId));
+    io.to(`user:${to}`).emit('call-accepted', { from: userId, convId });
   });
 
-  socket.on('call-declined', (data: { to: string }) => {
-    io.to(`user:${data.to}`).emit('call-declined', { from: userId });
+  onSafe(socket, 'call-declined', (data: { to?: unknown } | undefined) => {
+    const to = data?.to;
+    if (typeof to !== 'string') return;
+    if (!getRing(to, userId)) return;
+    ringing.delete(ringKey(to, userId));
+    io.to(`user:${to}`).emit('call-declined', { from: userId });
   });
 
-  socket.on('call-ended', (data: { to?: string; convId: string; duration?: number }) => {
-    if (data.to) {
-      io.to(`user:${data.to}`).emit('call-ended', { from: userId });
+  onSafe(socket, 'call-ended', (data: { to?: unknown; convId?: unknown } | undefined) => {
+    const to = data?.to;
+    const convId = data?.convId;
+    if (typeof to === 'string') {
+      // Người gọi huỷ trước khi bên kia bắt máy, hoặc một bên cúp máy.
+      const wasRinging = ringing.delete(ringKey(userId, to));
+      const sharesConv = isConversationMember(convId, userId) && isConversationMember(convId, to);
+      if (wasRinging || sharesConv) {
+        io.to(`user:${to}`).emit('call-ended', { from: userId });
+      }
     }
-    const room = activeRooms.get(data.convId);
-    if (room) {
-      room.delete(userId);
-      if (room.size === 0) activeRooms.delete(data.convId);
-    }
+    // Việc rời phòng gọi do `leave-call-room` đảm nhiệm (nó còn báo cho những người ở lại).
   });
 
-  socket.on('join-call-room', (convId: string) => {
+  onSafe(socket, 'join-call-room', (convId: unknown) => {
+    if (!isConversationMember(convId, userId)) return;
     socket.join(`call:${convId}`);
     if (!activeRooms.has(convId)) activeRooms.set(convId, new Set());
     activeRooms.get(convId)!.add(userId);
@@ -51,29 +104,27 @@ export function registerCallHandlers(io: Server, socket: Socket, userId: string)
     socket.to(`call:${convId}`).emit('user-joined-call', { userId, convId });
   });
 
-  socket.on('leave-call-room', (convId: string) => {
+  onSafe(socket, 'leave-call-room', (convId: unknown) => {
+    if (typeof convId !== 'string') return;
     socket.leave(`call:${convId}`);
-    const room = activeRooms.get(convId);
-    if (room) {
-      room.delete(userId);
-      if (room.size === 0) activeRooms.delete(convId);
-    }
+    if (!activeRooms.get(convId)?.has(userId)) return;
+    leaveRoom(convId, userId);
     socket.to(`call:${convId}`).emit('user-left-call', { userId, convId });
   });
 
-  socket.on('webrtc-offer', (data: { to: string; offer: object; convId: string }) => {
-    io.to(`user:${data.to}`).emit('webrtc-offer', { from: userId, offer: data.offer, convId: data.convId });
-  });
+  // Tín hiệu WebRTC chỉ được chuyển giữa hai người đang ở chung một cuộc gọi.
+  const relaySignal = (event: string, field: 'offer' | 'answer' | 'candidate') => {
+    onSafe(socket, event, (data: Record<string, unknown> | undefined) => {
+      const to = data?.to;
+      if (typeof to !== 'string' || !inSameCall(userId, to)) return;
+      io.to(`user:${to}`).emit(event, { from: userId, [field]: data?.[field], convId: data?.convId });
+    });
+  };
+  relaySignal('webrtc-offer', 'offer');
+  relaySignal('webrtc-answer', 'answer');
+  relaySignal('webrtc-ice-candidate', 'candidate');
 
-  socket.on('webrtc-answer', (data: { to: string; answer: object; convId: string }) => {
-    io.to(`user:${data.to}`).emit('webrtc-answer', { from: userId, answer: data.answer, convId: data.convId });
-  });
-
-  socket.on('webrtc-ice-candidate', (data: { to: string; candidate: object; convId: string }) => {
-    io.to(`user:${data.to}`).emit('webrtc-ice-candidate', { from: userId, candidate: data.candidate, convId: data.convId });
-  });
-
-  socket.on('disconnecting', () => {
+  onSafe(socket, 'disconnecting', () => {
     for (const [convId, room] of activeRooms.entries()) {
       if (room.has(userId)) {
         room.delete(userId);

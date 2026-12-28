@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from 'uuid';
 import db from '../db/database';
 import { verifyJWT, isAdmin, AuthRequest } from '../middleware/auth';
 import { upload, processFiles } from '../middleware/upload';
+import { asyncHandler } from '../lib/safe';
 
 const router = Router();
 
@@ -37,7 +38,7 @@ router.get('/:id/photos', verifyJWT, (req: AuthRequest, res: Response): void => 
   res.json(photos);
 });
 
-router.post('/:id/photos', verifyJWT, upload.array('photos', 20), async (req: AuthRequest, res: Response): Promise<void> => {
+router.post('/:id/photos', verifyJWT, upload.array('photos', 20), asyncHandler(async (req: AuthRequest, res: Response): Promise<void> => {
   const album = db.prepare('SELECT owner_id FROM albums WHERE id = ?').get(req.params.id) as any;
   if (!album) { res.status(404).json({ error: 'Không tìm thấy album' }); return; }
   if (album.owner_id !== req.userId && !isAdmin(req.userId)) {
@@ -70,7 +71,7 @@ router.post('/:id/photos', verifyJWT, upload.array('photos', 20), async (req: Au
      ORDER BY p.created_at DESC`
   ).all(...inserted);
   res.status(201).json(photos);
-});
+}));
 
 router.delete('/:albumId/photos/:photoId', verifyJWT, (req: AuthRequest, res: Response): void => {
   const photo = db.prepare('SELECT uploader_id FROM photos WHERE id = ?').get(req.params.photoId) as any;

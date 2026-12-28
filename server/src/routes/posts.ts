@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from 'uuid';
 import db from '../db/database';
 import { verifyJWT, isAdmin, AuthRequest } from '../middleware/auth';
 import { upload, processFiles } from '../middleware/upload';
+import { asyncHandler } from '../lib/safe';
 
 const router = Router();
 
@@ -25,7 +26,7 @@ router.get('/', verifyJWT, (req: AuthRequest, res: Response): void => {
   res.json(posts);
 });
 
-router.post('/', verifyJWT, upload.array('media', 10), async (req: AuthRequest, res: Response): Promise<void> => {
+router.post('/', verifyJWT, upload.array('media', 10), asyncHandler(async (req: AuthRequest, res: Response): Promise<void> => {
   const { content, videoUrls } = req.body;
   const files = req.files as Express.Multer.File[];
 
@@ -62,7 +63,7 @@ router.post('/', verifyJWT, upload.array('media', 10), async (req: AuthRequest, 
      FROM posts p JOIN users u ON p.author_id = u.id WHERE p.id = ?`
   ).get(id);
   res.status(201).json(post);
-});
+}));
 
 router.delete('/:id', verifyJWT, (req: AuthRequest, res: Response): void => {
   const post = db.prepare('SELECT author_id FROM posts WHERE id = ?').get(req.params.id) as any;

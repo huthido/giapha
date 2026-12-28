@@ -3,11 +3,13 @@ import bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
 import db from '../db/database';
 import { verifyJWT, AuthRequest } from '../middleware/auth';
+import { branchUserIds } from '../lib/relations';
+import { asyncHandler } from '../lib/safe';
 
 const router = Router();
 
-// BFS subtree filter — trả về tập user_id kết nối với rootUserId
-function subtreeUserIds(rootUserId: string, edges: { user_id: string; related_user_id: string }[]): Set<string> {
+// BFS hai chiều — trả về tập user_id cùng thành phần liên thông (cùng gia đình) với rootUserId
+function connectedUserIds(rootUserId: string, edges: { user_id: string; related_user_id: string }[]): Set<string> {
   const adj = new Map<string, Set<string>>();
   for (const e of edges) {
     if (!adj.has(e.user_id)) adj.set(e.user_id, new Set());
@@ -27,8 +29,21 @@ function subtreeUserIds(rootUserId: string, edges: { user_id: string; related_us
 }
 
 // POST /api/shares — tạo link chia sẻ
-router.post('/', verifyJWT, async (req: AuthRequest, res: Response): Promise<void> => {
-  const { title, branch_id, password, expires_days } = req.body;
+router.post('/', verifyJWT, asyncHandler(async (req: AuthRequest, res: Response): Promise<void> => {
+  const { title, branch_id, password, expires_days } = req.body ?? {};
+  if ((title != null && typeof title !== 'string') ||
+      (branch_id != null && typeof branch_id !== 'string') ||
+      (password != null && typeof password !== 'string')) {
+    res.status(400).json({ error: 'Dữ liệu không hợp lệ' }); return;
+  }
+  let expiresAt: string | null = null;
+  if (expires_days != null && expires_days !== '') {
+    const days = Number(expires_days);
+    if (!Number.isFinite(days) || days <= 0 || days > 3650) {
+      res.status(400).json({ error: 'Số ngày hết hạn không hợp lệ' }); return;
+    }
+    expiresAt = new Date(Date.now() + days * 86400000).toISOString();
+  }
 
   // Fix IDOR: chỉ cho phép nhánh do chính người dùng tạo
   if (branch_id) {
@@ -39,17 +54,17 @@ router.post('/', verifyJWT, async (req: AuthRequest, res: Response): Promise<voi
   const id = uuidv4();
   const token = uuidv4().replace(/-/g, '');
   const passwordHash = password ? await bcrypt.hash(password, 10) : null;
-  const expiresAt = expires_days
-    ? new Date(Date.now() + Number(expires_days) * 86400000).toISOString()
-    : null;
 
+  // `scope` ghi rõ phạm vi lúc tạo: nếu nhánh bị xoá về sau (branch_id thành NULL)
+  // thì link nhánh KHÔNG được tự biến thành link toàn cây.
   db.prepare(`
-    INSERT INTO tree_shares (id, token, created_by, branch_id, title, password_hash, expires_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(id, token, req.userId, branch_id || null, title || null, passwordHash, expiresAt);
+    INSERT INTO tree_shares (id, token, created_by, branch_id, title, password_hash, expires_at, scope)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(id, token, req.userId, branch_id || null, title || null, passwordHash, expiresAt,
+         branch_id ? 'branch' : 'all');
 
   res.status(201).json({ id, token });
-});
+}));
 
 // GET /api/shares — list share của tôi
 router.get('/', verifyJWT, (req: AuthRequest, res: Response): void => {
@@ -80,9 +95,9 @@ router.delete('/:id', verifyJWT, (req: AuthRequest, res: Response): void => {
 
 // GET /api/shares/view/:token — xem cây (public)
 // Password qua header X-Share-Password (không dùng query string để tránh lộ trong logs)
-router.get('/view/:token', async (req: Request, res: Response): Promise<void> => {
+router.get('/view/:token', asyncHandler(async (req: Request, res: Response): Promise<void> => {
   const share = db.prepare(`
-    SELECT s.*, u.name AS creator_name, b.root_user_id
+    SELECT s.*, u.name AS creator_name, b.root_user_id, b.name AS branch_name
     FROM tree_shares s
     JOIN users u ON s.created_by = u.id
     LEFT JOIN branches b ON s.branch_id = b.id
@@ -94,10 +109,15 @@ router.get('/view/:token', async (req: Request, res: Response): Promise<void> =>
   if (share.expires_at && new Date(share.expires_at) < new Date()) {
     res.status(410).json({ error: 'Link chia sẻ đã hết hạn' }); return;
   }
+  // Link được tạo cho một nhánh mà nhánh đó không còn → không rơi về chia sẻ toàn cây
+  if (share.scope === 'branch' && !share.root_user_id) {
+    res.status(410).json({ error: 'Nhánh được chia sẻ đã bị xoá' }); return;
+  }
 
   // Fix password-in-query: đọc từ header X-Share-Password
   if (share.password_hash) {
-    const pw = (req.headers['x-share-password'] as string) ?? '';
+    const rawPw = req.headers['x-share-password'];
+    const pw = typeof rawPw === 'string' ? rawPw : '';
     if (!pw) { res.status(401).json({ error: 'Cần mật khẩu', requires_password: true }); return; }
     const ok = await bcrypt.compare(pw, share.password_hash);
     if (!ok) { res.status(401).json({ error: 'Mật khẩu không đúng', requires_password: true }); return; }
@@ -128,13 +148,13 @@ router.get('/view/:token', async (req: Request, res: Response): Promise<void> =>
   `).all() as any[];
 
   // Fix multi-tenant leak: luôn giới hạn về gia đình của người tạo share (BFS từ creator)
-  const creatorIds = subtreeUserIds(share.created_by, allEdges);
+  const creatorIds = connectedUserIds(share.created_by, allEdges);
   let nodes = allNodes.filter((n: any) => creatorIds.has(n.user_id));
   let edges = allEdges.filter((e: any) => creatorIds.has(e.user_id) && creatorIds.has(e.related_user_id));
 
-  // Lọc thêm theo nhánh nếu có
+  // Lọc thêm theo nhánh nếu có: chỉ người gốc, hậu duệ và vợ/chồng của họ
   if (share.root_user_id) {
-    const branchIds = subtreeUserIds(share.root_user_id, edges);
+    const branchIds = branchUserIds(share.root_user_id, edges);
     nodes = nodes.filter((n: any) => branchIds.has(n.user_id));
     edges = edges.filter((e: any) => branchIds.has(e.user_id) && branchIds.has(e.related_user_id));
   }
@@ -149,6 +169,6 @@ router.get('/view/:token', async (req: Request, res: Response): Promise<void> =>
     nodes,
     edges,
   });
-});
+}));
 
 export default router;

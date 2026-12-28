@@ -3,8 +3,15 @@ import { v4 as uuidv4 } from 'uuid';
 import db from '../db/database';
 import { verifyJWT, requireAdmin, isAdmin, AuthRequest } from '../middleware/auth';
 import { upload, processImage } from '../middleware/upload';
+import { asyncHandler } from '../lib/safe';
 
 const router = Router();
+
+/** Các trường hồ sơ được phép sửa qua PUT /users/:id (tên cột cố định, không lấy từ client). */
+const PROFILE_FIELDS = [
+  'name', 'bio', 'date_of_birth', 'phone', 'address',
+  'gender', 'hometown', 'occupation', 'death_date',
+] as const;
 
 /** Trả true nếu requesterId có quyền chỉnh sửa profile của targetId:
  *  - chính họ, HOẶC
@@ -49,50 +56,61 @@ router.put('/:id', verifyJWT, (req: AuthRequest, res: Response): void => {
   if (!canEditProfile(req.userId, String(req.params.id))) {
     res.status(403).json({ error: 'Không có quyền chỉnh sửa hồ sơ này' }); return;
   }
-  const { name, bio, date_of_birth, phone, address, gender, hometown, occupation, death_date } = req.body;
+  const body: Record<string, unknown> = req.body ?? {};
   const targetId = req.params.id;
-  db.prepare(`
-    UPDATE users SET
-      name       = COALESCE(?, name),
-      bio        = COALESCE(?, bio),
-      date_of_birth = COALESCE(?, date_of_birth),
-      phone      = COALESCE(?, phone),
-      address    = COALESCE(?, address),
-      gender     = ?,
-      hometown   = ?,
-      occupation = ?,
-      death_date = ?
-    WHERE id = ?
-  `).run(
-    name || null, bio || null, date_of_birth || null, phone || null, address || null,
-    gender || null, hometown || null, occupation || null, death_date || null,
-    targetId
-  );
+
+  // Chỉ cập nhật những trường CÓ trong body. Trường không gửi lên thì giữ nguyên
+  // (trước đây gửi mỗi ngày sinh là xoá mất giới tính, quê quán, nghề nghiệp, ngày mất);
+  // gửi chuỗi rỗng hoặc null nghĩa là xoá trống trường đó.
+  const sets: string[] = [];
+  const values: (string | null)[] = [];
+  for (const field of PROFILE_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(body, field)) continue;
+    const raw = body[field];
+    if (raw !== null && typeof raw !== 'string') {
+      res.status(400).json({ error: 'Dữ liệu hồ sơ không hợp lệ' }); return;
+    }
+    const value = raw === null ? null : raw.trim() || null;
+    if (field === 'name' && !value) {
+      res.status(400).json({ error: 'Tên không được để trống' }); return;
+    }
+    sets.push(`${field} = ?`);
+    values.push(value);
+  }
+  if (sets.length) {
+    db.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).run(...values, targetId);
+  }
   const user = db.prepare(
-    'SELECT id, name, email, avatar, bio, date_of_birth, phone, address, cover_photo, managed_by, gender, hometown, occupation, death_date FROM users WHERE id = ?'
+    'SELECT id, name, email, role, avatar, bio, date_of_birth, phone, address, cover_photo, managed_by, gender, hometown, occupation, death_date FROM users WHERE id = ?'
   ).get(targetId);
   res.json(user);
 });
 
-router.post('/:id/avatar', verifyJWT, upload.single('avatar'), async (req: AuthRequest, res: Response): Promise<void> => {
+router.post('/:id/avatar', verifyJWT, upload.single('avatar'), asyncHandler(async (req: AuthRequest, res: Response): Promise<void> => {
   if (!canEditProfile(req.userId, String(req.params.id))) { res.status(403).json({ error: 'Không có quyền' }); return; }
   if (!req.file) { res.status(400).json({ error: 'Không có file' }); return; }
   try {
     const url = await processImage(req.file.path, 'avatar');
     db.prepare('UPDATE users SET avatar = ? WHERE id = ?').run(url, req.params.id);
     res.json({ url });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
-});
+  } catch (e) {
+    console.error('[upload] xử lý ảnh thất bại:', e);
+    res.status(500).json({ error: 'Không xử lý được ảnh' });
+  }
+}));
 
-router.post('/:id/cover', verifyJWT, upload.single('cover'), async (req: AuthRequest, res: Response): Promise<void> => {
+router.post('/:id/cover', verifyJWT, upload.single('cover'), asyncHandler(async (req: AuthRequest, res: Response): Promise<void> => {
   if (!canEditProfile(req.userId, String(req.params.id))) { res.status(403).json({ error: 'Không có quyền' }); return; }
   if (!req.file) { res.status(400).json({ error: 'Không có file' }); return; }
   try {
     const url = await processImage(req.file.path, 'cover');
     db.prepare('UPDATE users SET cover_photo = ? WHERE id = ?').run(url, req.params.id);
     res.json({ url });
-  } catch (e: any) { res.status(500).json({ error: e.message }); }
-});
+  } catch (e) {
+    console.error('[upload] xử lý ảnh thất bại:', e);
+    res.status(500).json({ error: 'Không xử lý được ảnh' });
+  }
+}));
 
 router.get('/', verifyJWT, (req: AuthRequest, res: Response): void => {
   const q = String(req.query.q ?? '').trim();
@@ -115,7 +133,32 @@ router.delete('/:id', verifyJWT, requireAdmin, (req: AuthRequest, res: Response)
     const adminCount = (db.prepare("SELECT COUNT(*) as n FROM users WHERE role='admin'").get() as { n: number }).n;
     if (adminCount <= 1) { res.status(400).json({ error: 'Không thể xóa admin cuối cùng' }); return; }
   }
-  db.prepare('DELETE FROM users WHERE id = ?').run(req.params.id);
+  // Nhiều bảng có `created_by ... ON DELETE CASCADE`: xoá thẳng một người sẽ xoá luôn
+  // hội thoại (kèm tin nhắn của MỌI người trong đó), sự kiện gia đình và nhánh do họ tạo.
+  // Chuyển quyền sở hữu các thứ dùng chung đó trước khi xoá.
+  const targetId = String(req.params.id);
+  const adminId = req.userId!;
+  db.transaction(() => {
+    const ownedConvs = db.prepare('SELECT id FROM conversations WHERE created_by = ?')
+      .all(targetId) as { id: string }[];
+    for (const conv of ownedConvs) {
+      const heir = db.prepare(
+        'SELECT user_id FROM conversation_members WHERE conversation_id = ? AND user_id != ? LIMIT 1'
+      ).get(conv.id, targetId) as { user_id: string } | undefined;
+      // Không còn ai khác trong hội thoại → để cascade xoá
+      if (heir) db.prepare('UPDATE conversations SET created_by = ? WHERE id = ?').run(heir.user_id, conv.id);
+    }
+    // Sự kiện / nhánh họ tạo cho người khác hoặc cho cả nhà → giao lại cho admin đang xoá
+    db.prepare(
+      'UPDATE events SET created_by = ? WHERE created_by = ? AND (user_id IS NULL OR user_id != ?)'
+    ).run(adminId, targetId, targetId);
+    db.prepare(
+      'UPDATE branches SET created_by = ? WHERE created_by = ? AND root_user_id != ?'
+    ).run(adminId, targetId, targetId);
+    // Hồ sơ người thân do họ tạo → admin tiếp quản để vẫn sửa được
+    db.prepare('UPDATE users SET managed_by = ? WHERE managed_by = ?').run(adminId, targetId);
+    db.prepare('DELETE FROM users WHERE id = ?').run(targetId);
+  })();
   res.json({ ok: true });
 });
 
