@@ -9,6 +9,28 @@ import type { IncomingCall } from '../types';
 // server/src/socket/callHandler.ts) để client luôn tự kết thúc trước khi server thôi nhận.
 const RING_TIMEOUT_MS = 60_000;
 
+/** Câu báo cho người dùng khi không bật được micro/camera (lỗi của getUserMedia). */
+function mediaErrorMessage(err: unknown, type: 'audio' | 'video'): string {
+  const device = type === 'video' ? 'micro và camera' : 'micro';
+  if (!navigator.mediaDevices?.getUserMedia) {
+    return 'Trình duyệt không cho gọi ở trang này (cần mở bằng HTTPS).';
+  }
+  const name = typeof err === 'object' && err !== null && 'name' in err ? String(err.name) : '';
+  switch (name) {
+    case 'NotAllowedError':
+    case 'SecurityError':
+      return `Chưa được cấp quyền dùng ${device}. Hãy cho phép trong cài đặt trình duyệt rồi thử lại.`;
+    case 'NotFoundError':
+    case 'OverconstrainedError':
+      return `Không tìm thấy ${device} trên thiết bị này.`;
+    case 'NotReadableError':
+    case 'AbortError':
+      return `Không dùng được ${device}: thiết bị đang bận hoặc gặp lỗi.`;
+    default:
+      return `Không bật được ${device}.`;
+  }
+}
+
 interface RemoteStream { userId: string; stream: MediaStream; }
 
 interface CallContextType {
@@ -49,14 +71,25 @@ export function CallProvider({ children }: { children: ReactNode }) {
     ringTimersRef.current.delete(to);
   };
 
-  const getMedia = async (type: 'audio' | 'video') => {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: true,
-      video: type === 'video',
-    });
-    localStreamRef.current = stream;
-    setLocalStream(stream);
-    return stream;
+  /**
+   * Bật micro/camera. Thất bại (từ chối quyền, không có thiết bị, trang không phải HTTPS)
+   * thì tự báo cho người dùng và trả về null, để mọi nơi gọi callUser/acceptCall
+   * không phải tự bắt lỗi và không còn cuộc gọi nào hỏng trong im lặng.
+   */
+  const getMedia = async (type: 'audio' | 'video'): Promise<MediaStream | null> => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: true,
+        video: type === 'video',
+      });
+      localStreamRef.current = stream;
+      setLocalStream(stream);
+      return stream;
+    } catch (err) {
+      console.error('[call] Không bật được micro/camera', err);
+      showToast(mediaErrorMessage(err, type), 'error');
+      return null;
+    }
   };
 
   const createPeer = (targetUserId: string, initiator: boolean, stream: MediaStream) => {
@@ -215,6 +248,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
   const callUser = async (to: string, convId: string, type: 'audio' | 'video') => {
     const stream = await getMedia(type);
+    if (!stream) return;   // getMedia đã báo lỗi; chưa gửi gì cho người kia
     setActiveCall({ convId, type });
     callConvRef.current = convId;
     outgoingRef.current.set(to, convId);
@@ -236,6 +270,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const acceptCall = async () => {
     if (!incomingCall) return;
     const stream = await getMedia(incomingCall.type);
+    // Giữ nguyên hộp thoại cuộc gọi đến để người dùng cấp quyền rồi bắt máy lại, hoặc từ chối
+    if (!stream) return;
     setActiveCall({ convId: incomingCall.convId, type: incomingCall.type });
     callConvRef.current = incomingCall.convId;
     socket?.emit('call-accepted', { to: incomingCall.from, convId: incomingCall.convId });
