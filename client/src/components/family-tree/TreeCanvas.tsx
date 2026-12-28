@@ -33,7 +33,7 @@ export function TreeCanvas({ nodes, edges, onRelationChanged, highlightUserId }:
   const [dragLink, setDragLink] = useState<DragLink | null>(null);
   const [linkTarget, setLinkTarget] = useState<LaidOutNode | null>(null);
   const [showRelModal, setShowRelModal] = useState(false);
-  const [relModalFrom, setRelModalFrom] = useState<FamilyNode | null>(null);
+  const [relModalFrom, setRelModalFrom] = useState<LaidOutNode | null>(null);
   const dragLinkRef = useRef<DragLink | null>(null);
   const { onlineUsers } = useSocket();
   const { callUser } = useCall();
@@ -214,7 +214,7 @@ export function TreeCanvas({ nodes, edges, onRelationChanged, highlightUserId }:
     });
   };
 
-  const handleChat = async (node: LaidOutNode) => {
+  const handleChat = async (node: FamilyNode) => {
     setPopup(null);
     try {
       const conv = await api.post<{ id: string }>('/conversations', { type: 'direct', memberIds: [node.user_id] });
