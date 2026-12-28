@@ -30,8 +30,10 @@ export function Profile() {
   const [profile, setProfile] = useState<User | null>(null);
   const [posts, setPosts] = useState<Post[]>([]);
 
-  // Người tạo tài khoản managed cũng có quyền chỉnh sửa
-  const isManagedByMe = !isMe && !!profile?.managed_by && profile.managed_by === me?.id;
+  // Người tạo được sửa hộ hồ sơ CHỈ khi nó chưa có đăng nhập riêng. Server trả email cho
+  // người tạo đúng trong trường hợp đó, và email khi ấy là địa chỉ nội bộ @family.internal.
+  const isManagedByMe = !isMe && !!profile?.managed_by && profile.managed_by === me?.id
+    && !!profile.email?.toLowerCase().endsWith('@family.internal');
   const isEditable = isMe || isManagedByMe;
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(false);
@@ -40,8 +42,8 @@ export function Profile() {
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   const [showGrantLogin, setShowGrantLogin] = useState(false);
 
-  // Tài khoản được quản lý chưa có đăng nhập thật → người tạo có thể cấp email/mật khẩu
-  const canGrantLogin = isManagedByMe && !!profile?.email?.endsWith('@family.internal');
+  // Hồ sơ mình còn thay mặt thì chưa có đăng nhập thật → có thể cấp email/mật khẩu
+  const canGrantLogin = isManagedByMe;
 
   useEffect(() => {
     if (!userId) return;

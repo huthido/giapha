@@ -7,6 +7,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { api } from '../../lib/api';
 import { formatDate } from '../../lib/utils';
 import { EditRelationModal } from './EditRelationModal';
+import { useToast } from '../ui/Toast';
 
 interface InferResult { term: string | null; description: string; }
 
@@ -28,9 +29,11 @@ export function NodePopup({
 }: NodePopupProps) {
   const { onlineUsers } = useSocket();
   const { user } = useAuth();
+  const { showToast } = useToast();
   const isMe = node.user_id === user?.id;
   const isAdmin = user?.role === 'admin';
-  const isManagedByMe = !!node.managed_by && node.managed_by === user?.id;
+  // Người tạo chỉ còn sửa hộ khi hồ sơ chưa có đăng nhập riêng (server cũng chặn như vậy)
+  const isManagedByMe = !!node.managed_by && node.managed_by === user?.id && !node.has_login;
   const canEditDob = isMe || isAdmin || isManagedByMe;
   const [infer, setInfer] = useState<InferResult | null>(null);
   const [showEdit, setShowEdit] = useState(false);
@@ -84,6 +87,9 @@ export function NodePopup({
                       await api.put(`/users/${node.user_id}`, { date_of_birth: dob || null });
                       setEditingDob(false);
                       onRelationChanged?.();
+                    } catch (err) {
+                      console.error('[NodePopup] Không lưu được ngày sinh', err);
+                      showToast(`Không lưu được ngày sinh: ${err instanceof Error ? err.message : 'lỗi không xác định'}`, 'error');
                     } finally { setSavingDob(false); }
                   }}
                   className="p-1 text-amber-500 hover:text-amber-600 disabled:opacity-50"

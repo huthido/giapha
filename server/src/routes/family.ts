@@ -102,11 +102,14 @@ router.get('/tree', verifyJWT, (req: AuthRequest, res: Response): void => {
   const admin = (db.prepare('SELECT role FROM users WHERE id = ?').get(me) as any)?.role === 'admin';
 
   const allNodes = db.prepare(
-    `SELECT fn.*, u.name, u.avatar, u.bio, u.date_of_birth, u.managed_by
+    // has_login = 0 khi hồ sơ còn dùng email nội bộ (chưa có đăng nhập riêng): client dựa vào
+    // đó để chỉ mời người tạo sửa hộ những hồ sơ họ còn được thay mặt.
+    `SELECT fn.*, u.name, u.avatar, u.bio, u.date_of_birth, u.managed_by,
+            CASE WHEN u.email LIKE '%' || ? THEN 0 ELSE 1 END AS has_login
      FROM family_nodes fn
      JOIN users u ON fn.user_id = u.id
      ORDER BY fn.generation, fn.pos_x`
-  ).all() as any[];
+  ).all(MANAGED_EMAIL_SUFFIX) as any[];
 
   const allEdges = db.prepare(
     `SELECT r.*,

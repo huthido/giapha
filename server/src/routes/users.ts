@@ -4,6 +4,7 @@ import db from '../db/database';
 import { verifyJWT, requireAdmin, isAdmin, AuthRequest } from '../middleware/auth';
 import { upload, processImage } from '../middleware/upload';
 import { asyncHandler } from '../lib/safe';
+import { isManagedEmail } from '../lib/relations';
 
 const router = Router();
 
@@ -15,16 +16,18 @@ const PROFILE_FIELDS = [
 
 /** Trả true nếu requesterId có quyền chỉnh sửa profile của targetId:
  *  - chính họ, HOẶC
- *  - người tạo tài khoản (managed_by), HOẶC
- *  - admin
+ *  - admin, HOẶC
+ *  - người tạo hồ sơ (managed_by), CHỈ khi hồ sơ chưa có đăng nhập riêng. Khi người thân
+ *    đã được cấp tài khoản thì hồ sơ (và email thật) là của họ — cùng quy tắc với
+ *    managerOf() trong routes/family.ts.
  */
 function canEditProfile(requesterId: string | undefined, targetId: string): boolean {
   if (!requesterId) return false;
   if (requesterId === targetId) return true;
   if (isAdmin(requesterId)) return true;
-  const target = db.prepare('SELECT managed_by FROM users WHERE id = ?')
-    .get(targetId) as { managed_by: string | null } | undefined;
-  return !!target?.managed_by && target.managed_by === requesterId;
+  const target = db.prepare('SELECT managed_by, email FROM users WHERE id = ?')
+    .get(targetId) as { managed_by: string | null; email: string | null } | undefined;
+  return !!target?.managed_by && target.managed_by === requesterId && isManagedEmail(target.email);
 }
 
 router.get('/:id', verifyJWT, (req: AuthRequest, res: Response): void => {

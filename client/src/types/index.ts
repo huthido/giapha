@@ -31,6 +31,8 @@ export interface FamilyNode {
   bio: string | null;
   date_of_birth: string | null;
   managed_by: string | null;
+  /** 0 khi hồ sơ chưa có đăng nhập riêng (người tạo còn được sửa hộ). Chỉ có ở cây riêng (/family/tree). */
+  has_login?: number;
   /** Chỉ có ở cây chia sẻ công khai (GET /shares/view/:token); cây riêng (/family/tree) không trả về. */
   hometown?: string | null;
 }
