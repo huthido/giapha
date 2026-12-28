@@ -33,8 +33,23 @@ export function getInitials(name: string): string {
     .toUpperCase();
 }
 
+/**
+ * Đọc thời gian do server trả về.
+ * - SQLite `datetime('now')` cho giờ UTC dạng "YYYY-MM-DD HH:MM:SS", không kèm múi giờ;
+ *   `new Date()` sẽ hiểu nhầm thành giờ của máy (lệch 7 tiếng ở Việt Nam).
+ * - Ngày thuần "YYYY-MM-DD" (ngày sinh, ngày sự kiện) là ngày lịch nên đọc theo giờ máy,
+ *   tránh lùi một ngày ở các múi giờ phía tây UTC.
+ * - Chuỗi đã có múi giờ (ISO có "Z") giữ nguyên.
+ */
+export function parseServerDate(dateStr: string): Date {
+  const s = dateStr.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return new Date(`${s}T00:00:00`);
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/.test(s)) return new Date(`${s.replace(' ', 'T')}Z`);
+  return new Date(s);
+}
+
 export function formatTime(dateStr: string): string {
-  const date = new Date(dateStr);
+  const date = parseServerDate(dateStr);
   const now = new Date();
   const diff = now.getTime() - date.getTime();
   const mins = Math.floor(diff / 60000);
@@ -50,7 +65,7 @@ export function formatTime(dateStr: string): string {
 
 export function formatDate(dateStr: string): string {
   if (!dateStr) return '';
-  return new Date(dateStr).toLocaleDateString('vi-VN');
+  return parseServerDate(dateStr).toLocaleDateString('vi-VN');
 }
 
 export function formatDuration(seconds: number): string {
