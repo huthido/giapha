@@ -18,12 +18,34 @@ function newClientId(): string {
     : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-// Bản nháp và tin đang chờ xác nhận sống NGOÀI component: ChatWindow bị gỡ mỗi khi đổi hội
-// thoại, mà kết quả gửi có thể về sau lúc đó. Khoá gồm cả người dùng để bản nháp của tài
-// khoản này không hiện ra cho tài khoản khác đăng nhập cùng tab.
+// Bản nháp, tin đang chờ xác nhận và trạng thái đang gửi sống NGOÀI component, trong một kho
+// có đăng ký lắng nghe: ChatWindow bị gỡ mỗi khi đổi hội thoại, mà kết quả gửi có thể về sau
+// lúc đó — callback của cửa sổ CŨ ghi vào kho, cửa sổ MỚI đang mở hội thoại ấy thấy ngay.
+// Khoá gồm cả người dùng để bản nháp của tài khoản này không hiện ra cho tài khoản khác
+// đăng nhập cùng tab.
 interface PendingSend { text: string; raw: string; clientId: string }
 const drafts = new Map<string, string>();
 const pendingSends = new Map<string, PendingSend>();
+// Hội thoại đang có một tin "đang bay" (đã gửi, chưa có ack): không được gửi đè lên
+const inFlight = new Set<string>();
+// Cửa sổ đang mở của từng hội thoại nhận tin server trả về trong ack
+const messageSinks = new Map<string, (msg: Message) => void>();
+
+const storeListeners = new Set<() => void>();
+function subscribeStore(listener: () => void) {
+  storeListeners.add(listener);
+  return () => { storeListeners.delete(listener); };
+}
+function notifyStore() { storeListeners.forEach(listener => listener()); }
+
+function setDraft(key: string, value: string) {
+  if (value) drafts.set(key, value); else drafts.delete(key);
+  notifyStore();
+}
+function setInFlight(key: string, on: boolean) {
+  if (on) inFlight.add(key); else inFlight.delete(key);
+  notifyStore();
+}
 
 // Mã các tin server ĐÃ xác nhận (qua ack hoặc qua `new-message`). Ghi tường minh, không suy
 // ra từ việc mục chờ biến mất — mục chờ còn mất khi người dùng sửa ô nhập hay gửi tin khác.
@@ -34,17 +56,21 @@ function markConfirmed(clientId: string) {
   if (confirmedIds.size > MAX_CONFIRMED_IDS) confirmedIds.delete(confirmedIds.values().next().value!);
 }
 
-// Hội thoại đang có một tin "đang bay" (đã gửi, chưa có ack). Cũng nằm ngoài component: mở
-// lại hội thoại trong lúc chờ vẫn phải thấy trạng thái đang gửi, không được gửi đè lên.
-const inFlight = new Set<string>();
-const inFlightListeners = new Set<() => void>();
-function setInFlight(key: string, on: boolean) {
-  if (on) inFlight.add(key); else inFlight.delete(key);
-  inFlightListeners.forEach(notify => notify());
-}
-function subscribeInFlight(listener: () => void) {
-  inFlightListeners.add(listener);
-  return () => { inFlightListeners.delete(listener); };
+/**
+ * Ghép danh sách vừa tải với những tin đang có trên màn hình mà danh sách đó không chứa:
+ * tin tới qua socket/ack trong lúc đang tải (không được để kết quả tải ghi đè mất), và tin
+ * cũ hơn trang vừa tải.
+ */
+function mergeLoaded(loaded: Message[], current: Message[]): Message[] {
+  const ids = new Set(loaded.map(m => m.id));
+  const rest = current.filter(m => !ids.has(m.id));
+  if (rest.length === 0 || loaded.length === 0) return loaded.length ? loaded : rest;
+  const first = loaded[0].created_at;
+  return [
+    ...rest.filter(m => m.created_at < first),
+    ...loaded,
+    ...rest.filter(m => m.created_at >= first),
+  ];
 }
 
 /** Thêm tin vào danh sách, bỏ qua nếu đã có (tin có thể tới qua cả ack lẫn `new-message`). */
@@ -58,7 +84,8 @@ export function ChatWindow({ conversation, onBack }: ChatWindowProps) {
   const { user } = useAuth();
   const storeKey = `${user?.id ?? ''}:${conversation.id}`;
   const [messages, setMessages] = useState<Message[]>([]);
-  const [input, setInputState] = useState(() => drafts.get(storeKey) ?? '');
+  // Ô nhập đọc thẳng từ kho bản nháp: kết quả gửi do cửa sổ cũ xử lý vẫn cập nhật ô này
+  const input = useSyncExternalStore(subscribeStore, () => drafts.get(storeKey) ?? '');
   const [loading, setLoading] = useState(true);
   // Tải tin thất bại: hiện lỗi + nút thử lại, không để trông như hội thoại chưa có tin nào
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -68,7 +95,7 @@ export function ChatWindow({ conversation, onBack }: ChatWindowProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Đang chờ server xác nhận một tin của hội thoại này: chặn gửi tiếp cho tới khi có kết quả
-  const sending = useSyncExternalStore(subscribeInFlight, () => inFlight.has(storeKey));
+  const sending = useSyncExternalStore(subscribeStore, () => inFlight.has(storeKey));
   const { socket } = useSocket();
   const { callUser } = useCall();
   const { showToast } = useToast();
@@ -78,13 +105,17 @@ export function ChatWindow({ conversation, onBack }: ChatWindowProps) {
     : null;
   const displayName = other?.name || conversation.name || 'Nhóm';
 
-  // Ghi vào kho bản nháp trước rồi mới cập nhật state: kết quả gửi về sau khi cửa sổ này đã
-  // bị gỡ vẫn sửa đúng bản nháp, lần mở lại hội thoại sẽ thấy.
   const setInput = useCallback((next: string | ((prev: string) => string)) => {
     const prev = drafts.get(storeKey) ?? '';
-    const value = typeof next === 'function' ? next(prev) : next;
-    if (value) drafts.set(storeKey, value); else drafts.delete(storeKey);
-    setInputState(value);
+    setDraft(storeKey, typeof next === 'function' ? next(prev) : next);
+  }, [storeKey]);
+
+  // Cửa sổ đang mở nhận tin server trả về trong ack, kể cả khi lệnh gửi do cửa sổ trước
+  // (đã bị gỡ lúc đổi hội thoại rồi quay lại) phát đi.
+  useEffect(() => {
+    const sink = (msg: Message) => setMessages(prev => appendMessage(prev, msg));
+    messageSinks.set(storeKey, sink);
+    return () => { if (messageSinks.get(storeKey) === sink) messageSinks.delete(storeKey); };
   }, [storeKey]);
 
   /** Server đã lưu tin đang chờ: bỏ dấu chờ và gỡ phần đã gửi khỏi ô nhập. */
@@ -105,7 +136,7 @@ export function ChatWindow({ conversation, onBack }: ChatWindowProps) {
     let cancelled = false;
     const loadMessages = () =>
       api.get<Message[]>(`/conversations/${conversation.id}/messages`)
-        .then(list => { if (!cancelled) { setMessages(list); setLoadError(null); } })
+        .then(list => { if (!cancelled) { setMessages(prev => mergeLoaded(list, prev)); setLoadError(null); } })
         .catch(err => {
           console.error(`[chat] không tải được tin nhắn của hội thoại ${conversation.id}`, err);
           if (cancelled) return;
@@ -197,7 +228,7 @@ export function ChatWindow({ conversation, onBack }: ChatWindowProps) {
         if (!err && res?.ok) {
           // Server trả lại chính tin đã lưu: hiện nó ngay cả khi `new-message` không tới
           // (vd. vừa rớt mạng rồi gửi lại)
-          if (res.message) setMessages(prev => appendMessage(prev, res.message!));
+          if (res.message) messageSinks.get(storeKey)?.(res.message);
           confirmSent(clientId);
           return;
         }
