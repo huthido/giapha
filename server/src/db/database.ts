@@ -139,15 +139,29 @@ db.exec(`
 
 // Migration: phạm vi của link chia sẻ ('all' | 'branch'), ghi lúc tạo.
 // branch_id là ON DELETE SET NULL nên không đủ để phân biệt "chia sẻ toàn cây"
-// với "chia sẻ một nhánh đã bị xoá". Link cũ có branch_id NULL vì thế không xác định
-// được phạm vi → đánh dấu 'legacy' và ngừng phục vụ (người tạo tạo lại link), thay vì
-// đoán là 'all' rồi tiếp tục lộ cả cây qua một link vốn chỉ dành cho một nhánh.
+// với "chia sẻ một nhánh đã bị xoá". Link tạo TRƯỚC bản này mà branch_id NULL vì thế không
+// xác định được phạm vi → đánh dấu 'legacy' và ngừng phục vụ (người tạo tạo lại link), thay
+// vì đoán là 'all' rồi tiếp tục lộ cả cây qua một link vốn chỉ dành cho một nhánh.
 const shareCols = db.prepare('PRAGMA table_info(tree_shares)').all() as { name: string }[];
 if (!shareCols.some(c => c.name === 'scope')) {
-  db.exec(`
-    ALTER TABLE tree_shares ADD COLUMN scope TEXT;
-    UPDATE tree_shares SET scope = CASE WHEN branch_id IS NOT NULL THEN 'branch' ELSE 'legacy' END;
-  `);
+  db.exec('ALTER TABLE tree_shares ADD COLUMN scope TEXT');
+}
+// Bước phân loại chạy ĐÚNG MỘT LẦN, đánh dấu bằng PRAGMA user_version chứ không dựa vào
+// việc cột đã tồn tại hay chưa: một DB đã có cột `scope` từ bản dựng trước vẫn phải được
+// phân loại lại, còn link tạo sau mốc này (scope ghi lúc tạo) thì không bị đụng tới nữa.
+const SCHEMA_VERSION_SHARE_SCOPE = 1;
+if ((db.pragma('user_version', { simple: true }) as number) < SCHEMA_VERSION_SHARE_SCOPE) {
+  db.transaction(() => {
+    db.prepare("UPDATE tree_shares SET scope = 'branch' WHERE branch_id IS NOT NULL").run();
+    const legacy = db.prepare("UPDATE tree_shares SET scope = 'legacy' WHERE branch_id IS NULL").run();
+    db.pragma(`user_version = ${SCHEMA_VERSION_SHARE_SCOPE}`);
+    if (legacy.changes > 0) {
+      console.warn(
+        `[migration] ${legacy.changes} link chia sẻ cũ không gắn nhánh đã bị ngừng (scope='legacy'): ` +
+        'không xác định được chúng là link toàn cây hay link của nhánh đã xoá. Người tạo cần tạo link mới.'
+      );
+    }
+  })();
 }
 
 // Migration: invite_tokens table

@@ -27,8 +27,13 @@ export function managedEmail(userId: string): string {
   return `managed_${userId}${MANAGED_EMAIL_SUFFIX}`;
 }
 
+/**
+ * Email nội bộ của hồ sơ chưa có đăng nhập. Hậu tố này là dấu hiệu "người tạo còn thay mặt
+ * hồ sơ", nên KHÔNG được nhận nó từ người dùng ở bất kỳ chỗ nào nhập email (đăng ký, cấp
+ * đăng nhập, OAuth) — so sánh không phân biệt hoa thường.
+ */
 export function isManagedEmail(email: string | null | undefined): boolean {
-  return !!email && email.endsWith(MANAGED_EMAIL_SUFFIX);
+  return typeof email === 'string' && email.trim().toLowerCase().endsWith(MANAGED_EMAIL_SUFFIX);
 }
 
 // Dòng quan hệ `(user_id=U, related_user_id=R, relation_type=T)` nghĩa là "R là T của U".

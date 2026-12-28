@@ -270,8 +270,16 @@ function createRelationRequest(
   ).get(from.id, to.id, relationType) as { id: string; status: string } | undefined;
 
   let id: string;
+  if (existing?.status === 'pending') return 'duplicate';
+  if (replacesType) {
+    // Mỗi quan hệ chỉ có một yêu cầu đổi còn chờ: yêu cầu mới thay cho yêu cầu cũ, nếu không
+    // bên kia chấp nhận cả hai là cặp này mang hai loại quan hệ song song.
+    db.prepare(
+      `UPDATE relationship_requests SET status = 'cancelled'
+       WHERE from_user_id = ? AND to_user_id = ? AND status = 'pending' AND replaces_type = ?`
+    ).run(from.id, to.id, replacesType);
+  }
   if (existing) {
-    if (existing.status === 'pending') return 'duplicate';
     // Yêu cầu cũ đã bị từ chối / đã xử lý xong → cho gửi lại trên chính dòng đó
     id = existing.id;
     db.prepare(
@@ -290,7 +298,7 @@ function createRelationRequest(
   // Báo cho người nhận, và cho người đang thay mặt hồ sơ đó (hồ sơ chưa tự đăng nhập được)
   const recipients = new Set([to.id]);
   const toManager = managerOf(to);
-  if (toManager) recipients.add(toManager);
+  if (toManager && toManager !== from.id) recipients.add(toManager);
   for (const recipient of recipients) {
     const about = recipient === to.id ? 'bạn' : to.name;
     const body = replacesType
@@ -416,12 +424,26 @@ router.put('/relationships/:id', verifyJWT, (req: AuthRequest, res: Response): v
   ).get(rel.user_id, rel.related_user_id, relation_type, rel.id);
   if (clash) { res.status(409).json({ error: 'Quan hệ này đã có trên cây' }); return; }
 
+  // Chỉ đụng tới đúng dòng chiều ngược đi cặp với quan hệ này. Hai người có thể có nhiều
+  // quan hệ (vd. vừa là vợ vừa là em họ) — không được đổi lẫn sang dòng của quan hệ khác.
+  const oldReverse = pairedReverseType(rel.related_user_id, rel.user_id, rel.relation_type);
   db.transaction(() => {
     db.prepare('UPDATE relationships SET relation_type = ? WHERE id = ?').run(relation_type, rel.id);
-    // Cập nhật chiều ngược (nếu tồn tại)
-    db.prepare(
-      'UPDATE OR IGNORE relationships SET relation_type = ? WHERE user_id = ? AND related_user_id = ?'
-    ).run(reverse, rel.related_user_id, rel.user_id);
+    if (oldReverse && oldReverse !== reverse) {
+      const target = db.prepare(
+        'SELECT 1 FROM relationships WHERE user_id = ? AND related_user_id = ? AND relation_type = ?'
+      ).get(rel.related_user_id, rel.user_id, reverse);
+      if (target) {
+        // Dòng mang loại mới đã có sẵn → chỉ cần bỏ dòng cũ, không tạo trùng
+        db.prepare(
+          'DELETE FROM relationships WHERE user_id = ? AND related_user_id = ? AND relation_type = ?'
+        ).run(rel.related_user_id, rel.user_id, oldReverse);
+      } else {
+        db.prepare(
+          'UPDATE relationships SET relation_type = ? WHERE user_id = ? AND related_user_id = ? AND relation_type = ?'
+        ).run(reverse, rel.related_user_id, rel.user_id, oldReverse);
+      }
+    }
   })();
 
   _io?.emit('family:updated');
@@ -548,14 +570,20 @@ router.put('/requests/:id/accept', verifyJWT, (req: AuthRequest, res: Response):
   const fromManager = fromProfile ? managerOf(fromProfile) : null;
   if (fromManager) notify.add(fromManager);
 
-  db.transaction(() => {
-    db.prepare('UPDATE relationship_requests SET status = ? WHERE id = ?').run('accepted', rq.id);
+  const outcome = db.transaction((): 'accepted' | 'stale' => {
     if (rq.replaces_type) {
-      // Yêu cầu đổi loại quan hệ: bỏ cặp dòng cũ rồi mới ghi cặp mới
+      // Yêu cầu đổi loại quan hệ: bỏ cặp dòng cũ rồi mới ghi cặp mới.
       const oldReverse = pairedReverseType(rq.to_user_id, rq.from_user_id, rq.replaces_type);
-      deleteRel.run(rq.from_user_id, rq.to_user_id, rq.replaces_type);
+      const removed = deleteRel.run(rq.from_user_id, rq.to_user_id, rq.replaces_type).changes;
+      if (removed === 0) {
+        // Quan hệ cần đổi đã bị xoá hoặc đã đổi sang loại khác từ lúc gửi yêu cầu:
+        // không ghi gì cả (ghi là làm sống lại quan hệ đã xoá), đóng yêu cầu lại.
+        db.prepare('UPDATE relationship_requests SET status = ? WHERE id = ?').run('cancelled', rq.id);
+        return 'stale';
+      }
       if (oldReverse) deleteRel.run(rq.to_user_id, rq.from_user_id, oldReverse);
     }
+    db.prepare('UPDATE relationship_requests SET status = ? WHERE id = ?').run('accepted', rq.id);
     insertRel.run(uuidv4(), rq.from_user_id, rq.to_user_id, rq.relation_type);
     insertRel.run(uuidv4(), rq.to_user_id, rq.from_user_id, reverse);
     for (const recipient of notify) {
@@ -567,7 +595,12 @@ router.put('/requests/:id/accept', verifyJWT, (req: AuthRequest, res: Response):
         JSON.stringify({ relation_type: rq.relation_type }),
       );
     }
+    return 'accepted';
   })();
+  if (outcome === 'stale') {
+    res.status(409).json({ error: 'Quan hệ này đã thay đổi từ lúc gửi yêu cầu. Hãy nhờ người kia gửi lại yêu cầu.' });
+    return;
+  }
   for (const recipient of notify) {
     _io?.to(`user:${recipient}`).emit('notification', { type: 'relation_accepted' });
   }
@@ -644,7 +677,7 @@ router.post('/relatives', verifyJWT, asyncHandler(async (req: AuthRequest, res: 
   let passwordHash: string;
 
   if (email) {
-    if (typeof email !== 'string' || !EMAIL_RE.test(email)) {
+    if (typeof email !== 'string' || !EMAIL_RE.test(email) || isManagedEmail(email)) {
       res.status(400).json({ error: 'Email không hợp lệ' }); return;
     }
     if (typeof password !== 'string' || password.length < 8) {
@@ -690,7 +723,7 @@ router.put('/relatives/:userId/credentials', verifyJWT, asyncHandler(async (req:
   }
 
   const { email, password } = req.body as { email?: string; password?: string };
-  if (typeof email !== 'string' || !EMAIL_RE.test(email)) {
+  if (typeof email !== 'string' || !EMAIL_RE.test(email) || isManagedEmail(email)) {
     res.status(400).json({ error: 'Email không hợp lệ' }); return;
   }
   if (typeof password !== 'string' || password.length < 8) {

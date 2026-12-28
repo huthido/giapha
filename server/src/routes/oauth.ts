@@ -5,6 +5,7 @@ import { Strategy as FacebookStrategy } from 'passport-facebook';
 import { v4 as uuidv4 } from 'uuid';
 import db from '../db/database';
 import { signJWT } from '../middleware/auth';
+import { isManagedEmail } from '../lib/relations';
 import {
   CLIENT_ORIGIN, SERVER_BASE,
   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET,
@@ -20,7 +21,9 @@ function findOrCreate(opts: {
   name: string;
   avatar: string | null;
 }): any {
-  const { provider, providerId, email, name, avatar } = opts;
+  const { provider, providerId, name, avatar } = opts;
+  // Email nội bộ của hồ sơ quản lý không bao giờ là email thật: không dùng nó để nối tài khoản
+  const email = isManagedEmail(opts.email) ? null : opts.email;
   const idCol = provider === 'google' ? 'google_id' : 'facebook_id';
 
   // 1. Find by provider id

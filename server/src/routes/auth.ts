@@ -5,6 +5,7 @@ import rateLimit from 'express-rate-limit';
 import db from '../db/database';
 import { signJWT, verifyJWT, AuthRequest } from '../middleware/auth';
 import { asyncHandler } from '../lib/safe';
+import { isManagedEmail } from '../lib/relations';
 
 const router = Router();
 
@@ -26,7 +27,7 @@ router.post('/register', authLimiter, asyncHandler(async (req: Request, res: Res
     res.status(400).json({ error: 'Thiếu thông tin bắt buộc' });
     return;
   }
-  if (typeof email !== 'string' || !EMAIL_RE.test(email)) {
+  if (typeof email !== 'string' || !EMAIL_RE.test(email) || isManagedEmail(email)) {
     res.status(400).json({ error: 'Email không hợp lệ' });
     return;
   }

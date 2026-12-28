@@ -11,6 +11,13 @@ import { useSocket } from '../../contexts/SocketContext';
 import { useCall } from '../../contexts/CallContext';
 import { useToast } from '../ui/Toast';
 
+/** Mã riêng cho mỗi tin gửi đi; `crypto.randomUUID` chỉ có ở trang https/localhost. */
+function newClientId(): string {
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
 interface ChatWindowProps { conversation: Conversation; onBack?: () => void; }
 
 export function ChatWindow({ conversation, onBack }: ChatWindowProps) {
@@ -21,6 +28,10 @@ export function ChatWindow({ conversation, onBack }: ChatWindowProps) {
   const [lightbox, setLightbox] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Đang chờ server xác nhận một tin: chặn bấm gửi hai lần
+  const [sending, setSending] = useState(false);
+  // Tin gần nhất chưa được server xác nhận, kèm mã để server nhận ra khi gửi lại
+  const unconfirmedRef = useRef<{ text: string; clientId: string } | null>(null);
   const { user } = useAuth();
   const { socket } = useSocket();
   const { callUser } = useCall();
@@ -81,24 +92,36 @@ export function ChatWindow({ conversation, onBack }: ChatWindowProps) {
   };
 
   const sendText = () => {
-    const text = input.trim();
-    if (!text) return;
+    const raw = input;
+    const text = raw.trim();
+    if (!text || sending) return;
     if (!socket?.connected) {
-      showToast('Đang mất kết nối, chưa gửi được tin nhắn', 'error');
+      showToast('Đang mất kết nối, chưa gửi được tin nhắn. Nội dung vẫn còn trong ô nhập.', 'error');
       return;
     }
-    setInput('');
+    // Gửi lại đúng tin chưa được xác nhận thì dùng lại clientId cũ, để server không lưu trùng
+    const clientId = unconfirmedRef.current?.text === text ? unconfirmedRef.current.clientId : newClientId();
+    unconfirmedRef.current = { text, clientId };
+    setSending(true);
     socket.emit('stop-typing', { convId: conversation.id });
-    // Chờ server xác nhận đã lưu. Nếu thất bại thì trả nội dung về ô nhập và báo lỗi,
-    // không để tin nhắn lặng lẽ biến mất.
+    // Nội dung Ở LẠI trong ô nhập cho tới khi server xác nhận đã lưu: gửi lỗi thì không mất gì,
+    // kể cả khi người dùng đã gõ thêm trong lúc chờ.
     socket.timeout(10_000).emit(
       'send-message',
-      { convId: conversation.id, content: text, type: 'text' },
+      { convId: conversation.id, content: text, type: 'text', clientId },
       (err: Error | null, res?: { ok: boolean; error?: string }) => {
-        if (!err && res?.ok) return;
-        setInput(prev => prev || text);
+        setSending(false);
+        if (!err && res?.ok) {
+          unconfirmedRef.current = null;
+          // Bỏ phần đã gửi khỏi ô nhập, giữ lại những gì người dùng gõ thêm trong lúc chờ
+          setInput(prev => (prev.startsWith(raw) ? prev.slice(raw.length).trimStart() : prev));
+          return;
+        }
+        const preview = text.length > 30 ? `${text.slice(0, 30)}…` : text;
         showToast(
-          err ? 'Không gửi được tin nhắn, vui lòng thử lại' : (res?.error ?? 'Không gửi được tin nhắn'),
+          err
+            ? `Chưa xác nhận được tin “${preview}” đã gửi hay chưa. Nội dung vẫn còn trong ô nhập — bấm gửi lại nếu chưa thấy tin.`
+            : `Không gửi được tin “${preview}”: ${res?.error ?? 'lỗi không rõ'}`,
           'error',
         );
       },
