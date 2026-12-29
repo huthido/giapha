@@ -41,7 +41,7 @@ export function familyAdminCount(familyId: string): number {
 
 /**
  * Tài khoản này có để lại nội dung ở một gia đình KHÁC không (bài viết, bình luận, cảm xúc, album,
- * ảnh, sự kiện, hội thoại, tin nhắn, nhánh). Xoá hẳn tài khoản sẽ xoá dây chuyền cả những thứ đó,
+ * ảnh, sự kiện, hội thoại, tin nhắn, cuộc gọi, nhánh). Xoá hẳn tài khoản sẽ xoá dây chuyền cả những thứ đó,
  * nên admin của gia đình này không được xoá: chỉ gỡ khỏi gia đình.
  */
 export function hasContentInOtherFamily(familyId: string, userId: string): boolean {
@@ -55,6 +55,7 @@ export function hasContentInOtherFamily(familyId: string, userId: string): boole
     'SELECT 1 FROM conversations WHERE created_by = @u AND family_id != @f',
     'SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE m.sender_id = @u AND c.family_id != @f',
     'SELECT 1 FROM branches WHERE (created_by = @u OR root_user_id = @u) AND family_id != @f',
+    'SELECT 1 FROM calls k JOIN conversations c ON c.id = k.conversation_id WHERE k.caller_id = @u AND c.family_id != @f',
   ];
   return checks.some(sql => !!db.prepare(`${sql} LIMIT 1`).get({ u: userId, f: familyId }));
 }
@@ -85,6 +86,21 @@ export const nodeInFamily = (familyId: string, id: unknown) => byIdInFamily<Node
  * `conversation_members` (tin nhắn cũ của họ ở lại) nhưng không vào được hội thoại nữa.
  * Dùng cho cả REST lẫn socket, và để kiểm NGƯỜI KHÁC (vd. người được gọi).
  */
+/**
+ * Hội thoại RIÊNG mà người kia không còn nhận được gì: họ đã rời / bị gỡ khỏi gia đình, hoặc tài
+ * khoản đã bị xoá. Tin gửi vào đó sẽ không ai đọc, nên nơi gửi phải từ chối và nói rõ.
+ */
+export function directPeerGone(conv: ConversationRow, userId: string): boolean {
+  if (conv.type !== 'direct') return false;
+  return !db.prepare(
+    `SELECT 1 FROM conversation_members cm
+     JOIN family_members fm ON fm.family_id = ? AND fm.user_id = cm.user_id
+     WHERE cm.conversation_id = ? AND cm.user_id != ?`
+  ).get(conv.family_id, conv.id, userId);
+}
+
+export const PEER_GONE_MESSAGE = 'Người này không còn ở trong gia đình nên không nhận được tin nhắn';
+
 export function conversationFor(familyId: string, userId: string, id: unknown): ConversationRow | undefined {
   if (typeof id !== 'string' || !id || !userId) return undefined;
   return db.prepare(

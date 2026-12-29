@@ -1,6 +1,8 @@
 import { v4 as uuidv4 } from 'uuid';
 import db from '../db/database';
 import { UserInputError } from './safe';
+import { FAMILY_SCOPED_TABLES } from '../db/family-guards';
+import { MANAGED_EMAIL_SUFFIX } from './relations';
 
 /**
  * Gia đình và tư cách thành viên. Mỗi tài khoản có thể ở nhiều gia đình; mọi dữ liệu (cây, bài
@@ -111,4 +113,70 @@ export const createFamily = db.transaction((userId: string, name: string): strin
   addFamilyMember(familyId, userId, 'admin');
   rememberFamily(userId, familyId);
   return familyId;
+});
+
+/** Đổi tên gia đình. Trả về false nếu gia đình không còn. */
+export function renameFamily(familyId: string, name: string): boolean {
+  return db.prepare('UPDATE families SET name = ? WHERE id = ?').run(name, familyId).changes === 1;
+}
+
+export interface DeletedFamily {
+  name: string;
+  /** Tên các file trong uploads/ cần xoá khỏi đĩa SAU khi transaction xong. */
+  files: string[];
+  /** Số hồ sơ không có đăng nhập (chỉ tồn tại trên cây của gia đình này) bị xoá theo. */
+  profiles: number;
+}
+
+/**
+ * Xoá HẲN một gia đình cùng mọi thứ thuộc về nó: cây, quan hệ, bài viết, bình luận, album, ảnh, sự
+ * kiện, hội thoại, tin nhắn, thông báo, lời mời, link chia sẻ. Không hoàn tác được.
+ *
+ *  - Tài khoản có đăng nhập KHÔNG bị xoá: người chỉ ở gia đình này trở thành "chưa có gia đình"
+ *    (tạo gia đình mới hoặc nhận lời mời khác); ảnh đại diện của họ còn nguyên.
+ *  - Hồ sơ không có đăng nhập (người thân được tạo trên cây) mà chỉ ở gia đình này thì bị xoá
+ *    theo: ngoài cây của gia đình này chúng không tồn tại ở đâu khác và không ai mở lại được.
+ *
+ * Một transaction: sai ở bước nào thì không có gì bị xoá. Trả về null nếu gia đình không tồn tại,
+ * hoặc `expectedName` (tên người thao tác đã gõ để xác nhận) không còn khớp tên hiện tại.
+ */
+export const deleteFamily = db.transaction((familyId: string, expectedName: string): DeletedFamily | null => {
+  const family = db.prepare('SELECT name FROM families WHERE id = ?').get(familyId) as { name: string } | undefined;
+  if (!family || family.name !== expectedName) return null;
+
+  const profiles = (db.prepare(
+    `SELECT u.id FROM users u
+     JOIN family_members fm ON fm.user_id = u.id AND fm.family_id = ?
+     WHERE u.email LIKE '%' || ?
+       AND NOT EXISTS (SELECT 1 FROM family_members o WHERE o.user_id = u.id AND o.family_id != ?)`
+  ).all(familyId, MANAGED_EMAIL_SUFFIX, familyId) as { id: string }[]).map(r => r.id);
+
+  const files = (db.prepare('SELECT filename FROM uploads WHERE family_id = ?').all(familyId) as { filename: string }[])
+    .map(r => r.filename);
+  const filesOfProfile = db.prepare('SELECT filename FROM uploads WHERE owner_user_id = ?');
+  for (const id of profiles) {
+    for (const row of filesOfProfile.all(id) as { filename: string }[]) files.push(row.filename);
+  }
+
+  db.prepare('DELETE FROM uploads WHERE family_id = ?').run(familyId);
+  // Bảng calls (lịch sử cuộc gọi) không có khoá ngoại tới hội thoại nên không tự đi theo
+  db.prepare('DELETE FROM calls WHERE conversation_id IN (SELECT id FROM conversations WHERE family_id = ?)').run(familyId);
+  // Khoá ngoại `family_id ... ON DELETE CASCADE` xoá mọi bảng theo gia đình; bảng con (bình luận,
+  // cảm xúc, ảnh, tin nhắn, thành viên hội thoại) đi theo bảng cha.
+  db.prepare('DELETE FROM families WHERE id = ?').run(familyId);
+  db.prepare('UPDATE users SET last_family_id = NULL WHERE last_family_id = ?').run(familyId);
+
+  const dropUploads = db.prepare('DELETE FROM uploads WHERE owner_user_id = ?');
+  const dropProfile = db.prepare(`DELETE FROM users WHERE id = ? AND email LIKE '%' || ?`);
+  for (const id of profiles) {
+    dropUploads.run(id);
+    dropProfile.run(id, MANAGED_EMAIL_SUFFIX);
+  }
+
+  // Không dựa hẳn vào cascade: còn sót dòng nào của gia đình này thì huỷ cả thao tác.
+  for (const table of [...FAMILY_SCOPED_TABLES, 'family_members', 'uploads']) {
+    const left = (db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE family_id = ?`).get(familyId) as { n: number }).n;
+    if (left !== 0) throw new Error(`Xoá gia đình ${familyId}: bảng ${table} còn ${left} dòng`);
+  }
+  return { name: family.name, files, profiles: profiles.length };
 });

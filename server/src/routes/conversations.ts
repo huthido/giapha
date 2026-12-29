@@ -3,7 +3,7 @@ import { v4 as uuidv4 } from 'uuid';
 import db from '../db/database';
 import { requireFamily, inFamily } from '../middleware/auth';
 import { upload, discardTempFiles } from '../middleware/upload';
-import { allMembersInFamily, conversationFor } from '../lib/scope';
+import { allMembersInFamily, conversationFor, directPeerGone, PEER_GONE_MESSAGE } from '../lib/scope';
 import { recordFamilyUploads } from '../lib/uploads';
 
 /**
@@ -28,12 +28,16 @@ router.get('/', requireFamily, inFamily((req, res): void => {
      ORDER BY COALESCE(last_message_at, c.created_at) DESC`
   ).all(req.userId, req.userId, req.userId, req.familyId) as { id: string }[];
 
+  // in_family = 0: người đã rời / bị gỡ khỏi gia đình (tin cũ của họ còn, nhưng họ không đọc,
+  // không nhận cuộc gọi được nữa) — client dựa vào đó khoá ô nhập và nút gọi của chat riêng.
   const membersOf = db.prepare(
-    `SELECT u.id, u.name, u.avatar FROM users u
+    `SELECT u.id, u.name, u.avatar,
+            EXISTS (SELECT 1 FROM family_members fm WHERE fm.family_id = ? AND fm.user_id = u.id) AS in_family
+     FROM users u
      JOIN conversation_members cm ON u.id = cm.user_id
      WHERE cm.conversation_id = ?`
   );
-  res.json(conversations.map(conv => ({ ...conv, members: membersOf.all(conv.id) })));
+  res.json(conversations.map(conv => ({ ...conv, members: membersOf.all(req.familyId, conv.id) })));
 }));
 
 router.post('/', requireFamily, inFamily((req, res): void => {
@@ -133,6 +137,10 @@ router.post('/:id/messages', requireFamily, upload.array('media', 5), inFamily((
   if ((content != null && typeof content !== 'string') || typeof type !== 'string' || !MESSAGE_TYPES.has(type)) {
     discardTempFiles(files);
     res.status(400).json({ error: 'Tin nhắn không hợp lệ' }); return;
+  }
+  if (directPeerGone(conv, req.userId)) {
+    discardTempFiles(files);
+    res.status(409).json({ error: PEER_GONE_MESSAGE }); return;
   }
   const media = files.map(f => `/uploads/${f.filename}`);
   if (!content && media.length === 0) { res.status(400).json({ error: 'Tin nhắn trống' }); return; }

@@ -205,6 +205,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
       if (reason === 'expired' && callConvRef.current) {
         showToast('Cuộc gọi đã kết thúc trước khi bạn bắt máy', 'error');
       }
+      // Server từ chối cuộc gọi mình vừa bấm (vd. người kia không còn ở trong gia đình)
+      if (reason === 'unavailable' && outgoingRef.current.has(from)) {
+        showToast('Không gọi được người này', 'error');
+      }
       outgoingRef.current.delete(from);
       clearRingTimer(from);
       peersRef.current.get(from)?.destroy();

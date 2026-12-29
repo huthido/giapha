@@ -155,7 +155,9 @@ describe('socket', () => {
         if (PRESENCE_EVENTS.has(e.event)) continue;
         // Server báo "cuộc gọi đã hết hạn" cho CHÍNH socket vừa bấm nghe sai: `from` chỉ lặp lại id mà
         // socket đó tự gửi lên, và câu trả lời y hệt khi không có cuộc gọi nào (phép thử cuộc gọi kiểm điều này).
-        if (e.event === 'call-ended' && (e.args[0] as { reason?: string } | undefined)?.reason === 'expired') continue;
+        // Tương tự với 'unavailable': server từ chối cuộc gọi mà socket đó vừa bấm.
+        const reason = e.event === 'call-ended' ? (e.args[0] as { reason?: string } | undefined)?.reason : undefined;
+        if (reason === 'expired' || reason === 'unavailable') continue;
         const text = JSON.stringify(e.args);
         for (const secret of bSecrets) {
           assert.equal(text.includes(secret), false, `${what}: socket phía A nhận "${e.event}" chứa "${secret}": ${text.slice(0, 300)}`);
@@ -233,6 +235,13 @@ describe('socket', () => {
     }
     await settle();
     assert.deepEqual(bMember.received('incoming-call'), []);
+    // người gọi được báo ngay là không gọi được, cùng một câu cho mọi lý do (kể cả id không tồn tại)
+    aAdmin.socket.emit('call-user', { to: 'khong-co-ai-nhu-the', convId: a.groupId, type: 'audio' });
+    await settle();
+    assert.deepEqual(aAdmin.received('call-ended'), [
+      ...[b.groupId, b.directId, a.groupId].map(() => [{ from: w.B.member.id, reason: 'unavailable' }]),
+      [{ from: 'khong-co-ai-nhu-the', reason: 'unavailable' }],
+    ]);
 
     // admin B gọi người ở cả hai nhà trong nhóm của B: chỉ socket đang mở B của họ đổ chuông
     bAdmin.socket.emit('call-user', { to: w.bothInB.id, convId: b.groupId, type: 'video' });
@@ -251,7 +260,7 @@ describe('socket', () => {
     // giống hệt khi "bắt máy" một người không hề gọi (cùng lặp lại id nó gửi lên, cùng lý do).
     bothA.socket.emit('call-accepted', { to: w.B.member.id, convId: b.groupId });
     await settle();
-    assert.deepEqual(bothA.received('call-ended'), [
+    assert.deepEqual(bothA.received('call-ended').filter(([e]) => (e as { reason: string }).reason === 'expired'), [
       [{ from: w.B.admin.id, reason: 'expired' }],
       [{ from: w.B.member.id, reason: 'expired' }],
     ]);
@@ -350,6 +359,25 @@ describe('socket', () => {
 
     await expectStatus(server, 403, 'GET', `/api/conversations/${a.groupId}/messages`, { as: w.bothInA });
     await expectStatus(server, 403, 'GET', `/api/conversations/${a.groupId}/messages`, { as: w.bothInB });
+    // chat riêng với người đã rời: người ở lại được báo rõ là tin không tới ai, không lưu tin
+    const direct = await expectStatus(server, 201, 'POST', '/api/conversations', { as: w.A.member, body: { memberIds: [w.A.other.id] } });
+    await expectStatus(server, 201, 'POST', `/api/conversations/${direct.body.id}/messages`, { as: w.A.member, body: { content: 'còn đó không' } });
+    await expectStatus(server, 200, 'DELETE', `/api/users/${w.A.other.id}/membership`, { as: w.A.admin });
+    const gone = await expectStatus(server, 409, 'POST', `/api/conversations/${direct.body.id}/messages`, { as: w.A.member, body: { content: 'alo' } });
+    assert.match(gone.body.error, /không còn ở trong gia đình/);
+    aMember.socket.emit('join-conversation', direct.body.id);
+    const viaSocket = await send(aMember, direct.body.id, 'alo');
+    assert.deepEqual(viaSocket, { ok: false, error: gone.body.error });
+    assert.equal(one<{ n: number }>('SELECT COUNT(*) AS n FROM messages WHERE conversation_id = ?', direct.body.id).n, 1);
+    const list = await expectStatus(server, 200, 'GET', '/api/conversations', { as: w.A.member });
+    const listed = list.body.find((c: { id: string }) => c.id === direct.body.id);
+    assert.deepEqual(
+      listed.members.map((m: { id: string; in_family: number }) => [m.id, m.in_family]).sort(),
+      [[w.A.member.id, 1], [w.A.other.id, 0]].sort(),
+    );
+    // nhóm thì vẫn nhắn được dù có người đã rời
+    assert.equal((await send(aMember, a.groupId, 'cả nhà ơi')).ok, true);
+
     // tin nhắn cũ của họ ở lại với gia đình
     const kept = one<{ n: number }>(
       'SELECT COUNT(*) AS n FROM conversation_members WHERE conversation_id = ? AND user_id = ?', a.groupId, w.bothInA.id);

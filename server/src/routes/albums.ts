@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import db from '../db/database';
 import { requireFamily, inFamily } from '../middleware/auth';
-import { upload, processFiles, discardTempFiles } from '../middleware/upload';
+import { upload, processFiles, discardTempFiles, discardProcessed } from '../middleware/upload';
 import { albumInFamily } from '../lib/scope';
 import { recordFamilyUploads } from '../lib/uploads';
 
@@ -61,9 +61,8 @@ router.post('/:id/photos', requireFamily, upload.array('photos', 20), inFamily(a
   }
   if (!files.length) { res.status(400).json({ error: 'Không có ảnh' }); return; }
 
-  let urls: string[];
-  try { urls = await processFiles(files, 'photo'); }
-  catch (e: any) { res.status(400).json({ error: e.message }); return; }
+  // Lỗi ở đây đi vào error handler chung: ảnh hỏng → 400; lỗi máy chủ → 500 có log
+  const urls = await processFiles(files, 'photo');
 
   const insertPhoto = db.prepare(
     'INSERT INTO photos (id, album_id, uploader_id, url, caption) VALUES (?, ?, ?, ?, ?)'
@@ -82,7 +81,10 @@ router.post('/:id/photos', requireFamily, upload.array('photos', 20), inFamily(a
       .run(urls[0], album.id, req.familyId);
     return true;
   })();
-  if (!stillThere) { res.status(404).json({ error: 'Không tìm thấy album' }); return; }
+  if (!stillThere) {
+    await discardProcessed(urls); // ảnh đã xử lý xong nhưng không còn album để gắn vào
+    res.status(404).json({ error: 'Không tìm thấy album' }); return;
+  }
 
   const photos = db.prepare(
     `SELECT p.*, u.name as uploader_name, u.avatar as uploader_avatar

@@ -4,6 +4,7 @@ import db from '../db/database';
 import { onSafe } from '../lib/safe';
 import { bindIO } from './rooms';
 import { bindSocketFamily, conversationFamily } from './session';
+import { conversationFor, directPeerGone, PEER_GONE_MESSAGE } from '../lib/scope';
 
 export const MAX_MESSAGE_LENGTH = 10_000;
 
@@ -60,6 +61,13 @@ export function registerChatHandlers(io: Server, socket: Socket, userId: string)
       // Kể cả socket này đã vào phòng từ trước: người vừa bị gỡ không được nghe tiếp
       if (typeof convId === 'string') socket.leave(`conv:${convId}`);
       reply({ ok: false, error: 'Bạn không còn ở trong hội thoại này' });
+      return;
+    }
+
+    const familyId = conversationFamily(socket, userId, convId);
+    const conv = familyId ? conversationFor(familyId, userId, convId) : undefined;
+    if (!conv || directPeerGone(conv, userId)) {
+      reply({ ok: false, error: PEER_GONE_MESSAGE });
       return;
     }
 

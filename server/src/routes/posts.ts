@@ -50,11 +50,8 @@ router.post('/', requireFamily, upload.array('media', 10), inFamily(async (req, 
   }
 
   // Xử lý ảnh → WebP
-  let imagePaths: string[] = [];
-  if (files.length) {
-    try { imagePaths = await processFiles(files, 'post'); }
-    catch (e: any) { res.status(400).json({ error: e.message }); return; }
-  }
+  // Lỗi ở đây đi vào error handler chung: ảnh hỏng → 400; lỗi máy chủ → 500 có log
+  const imagePaths = files.length ? await processFiles(files, 'post') : [];
 
   // Video URLs (YouTube, Vimeo...) — chỉ lưu, không upload
   const videoList: string[] = [];

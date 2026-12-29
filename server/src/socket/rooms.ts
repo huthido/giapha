@@ -41,6 +41,11 @@ export function emitToMember(familyId: string, userId: string, event: string, pa
   else io.to(memberRoom(familyId, userId)).emit(event, payload);
 }
 
+/** Ngắt mọi socket đang mở gia đình này (gia đình vừa bị xoá). */
+export function disconnectFamily(familyId: string): void {
+  io?.in(familyRoom(familyId)).disconnectSockets(true);
+}
+
 /** Ngắt MỌI socket của một tài khoản (đổi / đặt lại mật khẩu, xoá tài khoản, bị gỡ khỏi một gia đình). */
 export function disconnectAccount(userId: string): void {
   io?.in(accountRoom(userId)).disconnectSockets(true);

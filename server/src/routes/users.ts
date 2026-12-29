@@ -125,17 +125,13 @@ function imageRoute(field: 'avatar' | 'cover', column: 'avatar' | 'cover_photo')
     if (!memberInFamily(req.familyId, targetId)) { res.status(404).json(NOT_FOUND); return; }
     if (!canEditProfile(req, targetId)) { res.status(403).json({ error: 'Không có quyền' }); return; }
     if (!req.file) { res.status(400).json({ error: 'Không có file' }); return; }
-    try {
-      const url = await processImage(req.file.path, field);
-      db.transaction(() => {
-        recordPersonalUpload(targetId, url);
-        db.prepare(`UPDATE users SET ${column} = ? WHERE id = ?`).run(url, targetId);
-      })();
-      res.json({ url });
-    } catch (e) {
-      console.error('[upload] xử lý ảnh thất bại:', e);
-      res.status(500).json({ error: 'Không xử lý được ảnh' });
-    }
+    // Lỗi ở đây đi vào error handler chung: ảnh hỏng → 400; lỗi máy chủ → 500 có log
+    const url = await processImage(req.file.path, field);
+    db.transaction(() => {
+      recordPersonalUpload(targetId, url);
+      db.prepare(`UPDATE users SET ${column} = ? WHERE id = ?`).run(url, targetId);
+    })();
+    res.json({ url });
   });
 }
 
@@ -185,6 +181,13 @@ function deletionRefusal(req: FamilyRequest, targetId: string): Refusal | null {
   const basic = memberTargetRefusal(req, targetId, 'Không thể xóa tài khoản của chính mình');
   if (basic) return basic;
   if (lastAdmin(req.familyId, targetId)) return { status: 400, error: 'Không thể xóa admin cuối cùng' };
+  // Quản trị máy chủ là quyền của cả máy chủ, không thuộc gia đình nào: admin một gia đình không
+  // được xoá tài khoản đó (máy chủ sẽ không còn ai xoá được một gia đình).
+  const flags = db.prepare('SELECT is_server_admin FROM users WHERE id = ?').get(targetId) as
+    { is_server_admin: number } | undefined;
+  if (flags?.is_server_admin) {
+    return { status: 409, error: 'Tài khoản này là quản trị máy chủ nên không xoá được. Hãy dùng "Gỡ khỏi gia đình".' };
+  }
   // Xoá tài khoản xoá dây chuyền mọi thứ của người đó ở MỌI gia đình: chỉ được làm khi họ không
   // ở và không để lại gì ở gia đình nào khác.
   if (familyCountOf(targetId) !== 1 || hasContentInOtherFamily(req.familyId, targetId)) {
@@ -203,7 +206,8 @@ router.delete('/:id', requireFamilyAdmin, passwordLimiter, inFamily(async (req, 
   const adminId = req.userId;
   // Kiểm tra trước để khỏi hỏi mật khẩu cho một yêu cầu chắc chắn bị từ chối
   const early = deletionRefusal(req, targetId);
-  if (early) { res.status(early.status).json({ error: early.error }); return; }
+  // Bị từ chối trước cả khi so mật khẩu: không phải một lần đoán mật khẩu, không tính vào hạn mức
+  if (early) { res.locals.notAPasswordGuess = true; res.status(early.status).json({ error: early.error }); return; }
   if (!(await confirmOwnIdentity(req, res, req.body?.admin_password))) return;
 
   // Nhiều bảng có `created_by ... ON DELETE CASCADE`: xoá thẳng một người sẽ xoá luôn
@@ -224,8 +228,14 @@ router.delete('/:id', requireFamilyAdmin, passwordLimiter, inFamily(async (req, 
          JOIN family_members fm ON fm.family_id = c.family_id AND fm.user_id = cm.user_id
          WHERE cm.conversation_id = ? AND cm.user_id != ? LIMIT 1`
       ).get(conv.id, targetId) as { user_id: string } | undefined;
-      // Không còn thành viên nào khác trong hội thoại → để cascade xoá
-      if (heir) db.prepare('UPDATE conversations SET created_by = ? WHERE id = ?').run(heir.user_id, conv.id);
+      // Không ai trong hội thoại còn ở gia đình, nhưng hội thoại vẫn có người khác (đã bị gỡ khỏi
+      // gia đình, tin nhắn của họ ở lại): giao cho admin đang xoá, không thì cascade xoá sạch tin
+      // nhắn của những người đó. Chỉ khi hội thoại không còn ai khác mới để cascade xoá.
+      const others = db.prepare(
+        'SELECT 1 FROM conversation_members WHERE conversation_id = ? AND user_id != ? LIMIT 1'
+      ).get(conv.id, targetId);
+      const newOwner = heir?.user_id ?? (others ? adminId : null);
+      if (newOwner) db.prepare('UPDATE conversations SET created_by = ? WHERE id = ?').run(newOwner, conv.id);
     }
     // Sự kiện / nhánh họ tạo cho người khác hoặc cho cả nhà → giao lại cho admin đang xoá
     db.prepare(
@@ -316,10 +326,11 @@ router.put('/:id/role', requireFamilyAdmin, inFamily(limitWhenGrantingAdmin), in
   const { role, admin_password } = req.body ?? {};
   const targetId = String(req.params.id);
   if (role !== 'admin' && role !== 'member') {
+    res.locals.notAPasswordGuess = true;
     res.status(400).json({ error: 'Vai trò không hợp lệ' }); return;
   }
   const early = memberTargetRefusal(req, targetId, 'Không thể đổi vai trò của chính mình');
-  if (early) { res.status(early.status).json({ error: early.error }); return; }
+  if (early) { res.locals.notAPasswordGuess = true; res.status(early.status).json({ error: early.error }); return; }
   const before = roleInFamily(req.familyId, targetId);
 
   if (role === 'admin' && before !== 'admin') {

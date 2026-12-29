@@ -1,4 +1,7 @@
+import fs from 'fs';
+import path from 'path';
 import db from '../db/database';
+import { UPLOAD_DIR } from '../middleware/upload';
 
 /**
  * File lưu trên đĩa (thư mục uploads/, phục vụ qua GET /uploads/<tên>) thuộc về ai. Mỗi file có
@@ -56,4 +59,26 @@ export function canReadUpload(session: { userId: string; familyId: string | null
   if (!row.owner_user_id) return false;
   return !!db.prepare('SELECT 1 FROM family_members WHERE family_id = ? AND user_id = ?')
     .get(session.familyId, row.owner_user_id);
+}
+
+/**
+ * Xoá các file trong uploads/ theo tên (dòng trong bảng `uploads` đã được nơi gọi xoá). Tên không
+ * hợp lệ bị bỏ qua; file không còn trên đĩa thì coi như đã xoá. Trả về số file xoá được và số
+ * file xoá KHÔNG được (đã ghi log) để nơi gọi báo lại.
+ */
+export function removeUploadFiles(filenames: readonly string[]): { removed: number; failed: number } {
+  let removed = 0;
+  let failed = 0;
+  for (const name of filenames) {
+    if (!SAFE_NAME.test(name) || name === '.' || name === '..') continue;
+    try {
+      fs.unlinkSync(path.join(UPLOAD_DIR, name));
+      removed++;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      failed++;
+      console.error(`[uploads] không xoá được file ${name}:`, (err as Error).message);
+    }
+  }
+  return { removed, failed };
 }

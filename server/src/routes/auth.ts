@@ -219,6 +219,10 @@ router.post('/change-password', verifyJWT, passwordLimiter, asyncHandler(async (
 // bước xác nhận đó, nên không vòng qua được bằng cách tự cấp quyền cho một tài khoản khác.
 router.post('/reset-password', requireFamilyAdmin, passwordLimiter, inFamily(async (req, res): Promise<void> => {
   const { user_id, new_password, admin_password } = req.body ?? {};
+  // Mọi lần từ chối TRƯỚC bước so mật khẩu (confirmOwnIdentity) không phải một lần đoán mật khẩu:
+  // không tính vào hạn mức của passwordLimiter. confirmOwnIdentity không đụng tới cờ này, nên
+  // phải hạ cờ ngay trước khi gọi nó.
+  res.locals.notAPasswordGuess = true;
   if (typeof user_id !== 'string' || !user_id) {
     res.status(400).json({ error: 'Thiếu thành viên cần đặt lại mật khẩu' });
     return;
@@ -244,6 +248,15 @@ router.post('/reset-password', requireFamilyAdmin, passwordLimiter, inFamily(asy
     res.status(409).json(reachesOtherFamily);
     return;
   }
+  // Đặt lại mật khẩu của quản trị máy chủ là lấy được quyền của cả máy chủ: admin một gia đình không được làm
+  const isServerAdmin = (id: string): boolean =>
+    !!(db.prepare('SELECT is_server_admin FROM users WHERE id = ?').get(id) as { is_server_admin: number } | undefined)?.is_server_admin;
+  const serverAdminRefusal = { error: 'Tài khoản này là quản trị máy chủ nên quản trị viên gia đình không đặt lại mật khẩu được' };
+  if (isServerAdmin(user_id)) {
+    res.status(409).json(serverAdminRefusal);
+    return;
+  }
+  res.locals.notAPasswordGuess = false;
   if (!(await confirmOwnIdentity(req, res, admin_password))) return;
   const target = db.prepare('SELECT id, password FROM users WHERE id = ?').get(user_id) as { id: string; password: string } | undefined;
   if (!target) {
@@ -264,6 +277,7 @@ router.post('/reset-password', requireFamilyAdmin, passwordLimiter, inFamily(asy
     }
     if (!isFamilyMember(req.familyId, user_id)) return { status: 404, body: notFound };
     if (!soleFamilyAccount(req.familyId, user_id)) return { status: 409, body: reachesOtherFamily };
+    if (isServerAdmin(user_id)) return { status: 409, body: serverAdminRefusal };
     const result = db.prepare(
       `UPDATE users SET password = ?, token_version = token_version + 1, password_set_by_other = 1 WHERE id = ?`
     ).run(hashed, target.id);

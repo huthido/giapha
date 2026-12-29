@@ -79,7 +79,7 @@ async function freePort(): Promise<number> {
 /** Bí mật ký JWT của server thử (giả). Bộ thử dùng nó để tự ký token khi cần thử token lạ. */
 export const TEST_JWT_SECRET = 'bi-mat-gia-chi-dung-cho-bo-thu';
 
-function testEnv(port: number): NodeJS.ProcessEnv {
+export function testEnv(port: number): NodeJS.ProcessEnv {
   return {
     ...process.env,
     PORT: String(port),

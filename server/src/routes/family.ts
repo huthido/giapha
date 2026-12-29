@@ -7,7 +7,7 @@ import { requireFamily, inFamily, FamilyRequest } from '../middleware/auth';
 import { createNotification, NotificationRow } from './notifications';
 import { buildGraph, findPath, composePath } from '../lib/inferRelation';
 import { REVERSE, managedEmail, isManagedEmail, MANAGED_EMAIL_SUFFIX } from '../lib/relations';
-import { addFamilyMember } from '../lib/families';
+import { addFamilyMember, roleInFamily } from '../lib/families';
 import { memberInFamily, nodeInFamily } from '../lib/scope';
 import { bindIO, emitToFamily, emitToMember } from '../socket/rooms';
 
@@ -911,11 +911,20 @@ router.put('/relatives/:userId/credentials', requireFamily, inFamily(async (req,
   const hashed = await bcrypt.hash(password, 10);
   // Chỉ ghi khi hồ sơ VẪN chưa có đăng nhập và vẫn ở gia đình này: lúc chờ băm mật khẩu, yêu cầu
   // khác có thể đã cấp đăng nhập cho nó (ghi đè là chiếm tài khoản của người vừa nhận).
-  const updated = db.prepare(
-    `UPDATE users SET email = ?, password = ?, password_set_by_other = 1
-     WHERE id = ? AND email LIKE '%' || ?
-       AND EXISTS (SELECT 1 FROM family_members m WHERE m.family_id = ? AND m.user_id = users.id)`
-  ).run(email, hashed, target.id, MANAGED_EMAIL_SUFFIX, req.familyId).changes;
+  // Quyền của NGƯỜI THAO TÁC cũng kiểm lại, cùng transaction với lệnh ghi: trong lúc chờ băm họ
+  // có thể đã bị hạ quyền hoặc bị gỡ khỏi gia đình, và hồ sơ có thể đã đổi người quản lý.
+  const outcome = db.transaction((): 'forbidden' | number => {
+    const current = getProfileRef(req.familyId, target.id);
+    const role = roleInFamily(req.familyId, req.userId);
+    if (!role || !current || (current.managed_by !== req.userId && role !== 'admin')) return 'forbidden';
+    return db.prepare(
+      `UPDATE users SET email = ?, password = ?, password_set_by_other = 1
+       WHERE id = ? AND email LIKE '%' || ?
+         AND EXISTS (SELECT 1 FROM family_members m WHERE m.family_id = ? AND m.user_id = users.id)`
+    ).run(email, hashed, target.id, MANAGED_EMAIL_SUFFIX, req.familyId).changes;
+  }).immediate();
+  if (outcome === 'forbidden') { res.status(403).json({ error: 'Không có quyền' }); return; }
+  const updated = outcome;
   if (updated !== 1) { res.status(409).json({ error: 'Tài khoản này vừa được cấp thông tin đăng nhập' }); return; }
   // Cây đang mở ở các tab khác phải tải lại để biết hồ sơ này đã có đăng nhập riêng (has_login)
   emitToFamily(req.familyId, 'family:updated');

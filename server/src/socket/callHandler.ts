@@ -65,7 +65,14 @@ export function registerCallHandlers(io: Server, socket: Socket, userId: string)
     if (typeof to !== 'string' || to === userId) return;
     // Chỉ gọi được người cùng nằm trong chính hội thoại này, của gia đình socket đang mở.
     const familyId = conversationFamily(socket, userId, convId);
-    if (!familyId || typeof convId !== 'string' || !conversationFor(familyId, to, convId)) return;
+    if (!familyId || typeof convId !== 'string' || !conversationFor(familyId, to, convId)) {
+      // Không im lặng: máy người gọi đã bật micro/camera và sẽ chờ hết giờ đổ chuông rồi báo "không
+      // ai bắt máy". Một câu trả lời duy nhất cho MỌI lý do từ chối (người kia đã rời gia đình,
+      // không chung hội thoại, thuộc gia đình khác, id không tồn tại) để không lộ gì về gia đình khác.
+      console.warn(`[call] từ chối call-user (${userId} → ${to}): không gọi được trong hội thoại này`);
+      socket.emit('call-ended', { from: to, reason: 'unavailable' });
+      return;
+    }
     const type = data?.type === 'audio' ? 'audio' : 'video';
 
     purgeExpiredRings();

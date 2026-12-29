@@ -3,7 +3,7 @@ import path from 'path';
 import fs from 'fs';
 import { v4 as uuidv4 } from 'uuid';
 import sharp from 'sharp';
-import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, PutObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
 import {
   GARAGE_ENDPOINT, GARAGE_REGION, GARAGE_KEY_ID,
   GARAGE_SECRET_KEY, GARAGE_BUCKET, GARAGE_PUBLIC_URL,
@@ -86,11 +86,23 @@ export async function processImage(tmpPath: string, preset: ImagePreset): Promis
   const key     = `${path.basename(tmpPath, '.tmp')}.webp`;
   const outPath = path.join(UPLOAD_DIR, key);
 
-  const webpBuffer = await sharp(tmpPath)
-    .rotate()
-    .resize(w, h, { fit, withoutEnlargement: true })
-    .webp({ quality: q })
-    .toBuffer();
+  let webpBuffer: Buffer;
+  try {
+    webpBuffer = await sharp(tmpPath)
+      .rotate()
+      .resize(w, h, { fit, withoutEnlargement: true })
+      .webp({ quality: q })
+      .toBuffer();
+  } catch (err) {
+    // File tạm còn đó mà sharp không đọc được: ảnh hỏng / không đúng định dạng → lỗi của người
+    // gửi (400, thông báo dễ hiểu). File tạm đã mất thì là lỗi phía server: ném nguyên lỗi để
+    // error handler chung ghi log và trả 500.
+    const badImage = fs.existsSync(tmpPath);
+    removeQuietly(tmpPath);
+    if (!badImage) throw err;
+    console.warn('[upload] ảnh không đọc được:', (err as Error).message);
+    throw new UserInputError('Có ảnh không đọc được hoặc không đúng định dạng');
+  }
 
   fs.unlinkSync(tmpPath); // xóa file .tmp dù upload local hay Garage
 
@@ -109,12 +121,48 @@ export async function processImage(tmpPath: string, preset: ImagePreset): Promis
   return `/uploads/${key}`;
 }
 
+function removeQuietly(filePath: string): void {
+  try {
+    fs.unlinkSync(filePath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') console.warn(`[upload] không xoá được ${filePath}:`, err);
+  }
+}
+
 /**
- * Xử lý nhiều file cùng lúc.
+ * Bỏ các ảnh ĐÃ xử lý xong (URL do processImage trả về) khi rốt cuộc chúng không được dùng: một
+ * ảnh khác trong cùng lô bị lỗi, hoặc nơi nhận (album…) đã biến mất trong lúc xử lý. Không ném
+ * lỗi: đây là dọn dẹp, lỗi dọn chỉ ghi log.
+ */
+export async function discardProcessed(urls: readonly string[]): Promise<void> {
+  for (const url of urls) {
+    if (url.startsWith('/uploads/')) {
+      removeQuietly(path.join(UPLOAD_DIR, path.basename(url)));
+    } else if (garageEnabled && s3) {
+      const key = url.slice(url.lastIndexOf('/') + 1);
+      try {
+        await s3.send(new DeleteObjectCommand({ Bucket: GARAGE_BUCKET, Key: key }));
+      } catch (err) {
+        console.warn(`[upload] không xoá được ${key} trên Garage:`, (err as Error).message);
+      }
+    }
+  }
+}
+
+/**
+ * Xử lý nhiều file cùng lúc: được cả lô hoặc không được gì. Một ảnh lỗi thì các file tạm còn lại
+ * và các ảnh đã xử lý xong của lô đó bị xoá (không để lại file không ai trỏ tới), rồi ném lại lỗi
+ * đầu tiên: ảnh hỏng → UserInputError (400); lỗi khác (đĩa đầy, Garage ngừng chạy) → 500 có log.
  */
 export async function processFiles(
   files: Express.Multer.File[],
   preset: ImagePreset,
 ): Promise<string[]> {
-  return Promise.all(files.map(f => processImage(f.path, preset)));
+  const results = await Promise.allSettled(files.map(f => processImage(f.path, preset)));
+  const failure = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (!failure) return results.map(r => (r as PromiseFulfilledResult<string>).value);
+
+  for (const file of files) removeQuietly(file.path);
+  await discardProcessed(results.flatMap(r => (r.status === 'fulfilled' ? [r.value] : [])));
+  throw failure.reason;
 }

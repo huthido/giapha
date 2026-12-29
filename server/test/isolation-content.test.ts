@@ -212,6 +212,34 @@ describe('file tải lên thuộc về gia đình', () => {
   });
 });
 
+describe('ảnh hỏng', () => {
+  const badForm = (field: string, withGood: boolean): FormData => {
+    const form = new FormData();
+    if (withGood) form.append(field, new Blob([new Uint8Array(png)], { type: 'image/png' }), 'tot.png');
+    form.append(field, new Blob([new TextEncoder().encode('đây không phải ảnh')], { type: 'image/png' }), 'hong.png');
+    return form;
+  };
+
+  test('bị từ chối bằng 400 dễ hiểu, không lưu gì và không để lại file nào trên đĩa', async () => {
+    const filesBefore = fs.readdirSync(server.uploadDir).sort();
+    await expectFamilyUntouched(server, w.A.family.id, async () => {
+      const lone = badForm('media', false);
+      lone.append('content', 'bài kèm ảnh hỏng');
+      const post = await expectStatus(server, 400, 'POST', '/api/posts', { as: w.A.member, form: lone });
+      assert.match(post.body.error, /không đọc được/);
+      // một ảnh tốt đi cùng một ảnh hỏng: cả lô bị bỏ
+      const mixed = badForm('media', true);
+      mixed.append('content', 'bài kèm một ảnh tốt một ảnh hỏng');
+      await expectStatus(server, 400, 'POST', '/api/posts', { as: w.A.member, form: mixed });
+      await expectStatus(server, 400, 'POST', `/api/albums/${a.albumId}/photos`, { as: w.A.admin, form: badForm('photos', true) });
+      const avatar = await expectStatus(server, 400, 'POST', `/api/users/${w.A.other.id}/avatar`, { as: w.A.other, form: badForm('avatar', false) });
+      assert.match(avatar.body.error, /không đọc được/);
+    });
+    await settle(300);
+    assert.deepEqual(fs.readdirSync(server.uploadDir).sort(), filesBefore);
+  });
+});
+
 describe('trong một gia đình', () => {
   test('thành viên bình luận, thả cảm xúc; chỉ tác giả hoặc admin gia đình xoá được bài', async () => {
     const post = await expectStatus(server, 201, 'POST', '/api/posts', { as: w.A.member, body: { content: `Bài của con ${A_MARK}` } });
