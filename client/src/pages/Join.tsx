@@ -62,6 +62,8 @@ export function Join() {
   useEffect(() => {
     if (!token) return;
     let stale = false;
+    // Đã nhận được token gia đình và đang rời trang: giữ vòng quay, không vẽ gì khác trong lúc chờ
+    let redirecting = false;
     // Có giới hạn chờ: máy chủ treo thì thành lỗi thử lại được, không quay mãi
     const timeout = timeoutSignal(SESSION_LOAD_TIMEOUT_MS);
     api.get<InvitePreview>(`/invites/preview/${token}`, timeout.signal)
@@ -80,12 +82,25 @@ export function Join() {
           const retry = timeoutSignal(SESSION_LOAD_TIMEOUT_MS);
           try {
             const joined = await api.post<FamilySession>(`/invites/accept/${token}`, undefined, retry.signal);
-            if (!stale) adoptFamilySession(joined);
+            if (!stale) {
+              redirecting = true;
+              adoptFamilySession(joined);
+            }
             return;
           } catch (again) {
-            // Bị từ chối (4xx) là chuyện thường: lời mời đã dùng bởi người khác. Lỗi khác thì ghi lại.
-            if (!(again instanceof ApiError && again.status >= 400 && again.status < 500)) {
+            // Bị từ chối dứt khoát (4xx, trừ 429) là chuyện thường: lời mời đã dùng bởi người khác,
+            // đi tiếp xuống dưới để báo đúng lý do của lời mời. Còn lại (mất mạng, quá giờ, 5xx,
+            // 429) là CHƯA hỏi được: không được báo dứt khoát "không hợp lệ", cho thử lại.
+            const refused = again instanceof ApiError && again.status >= 400 && again.status < 500 && again.status !== 429;
+            if (!refused) {
               console.error('[join] Chưa hỏi lại được lời mời đã dùng', again);
+              if (!stale) {
+                setPreviewFailure({
+                  message: 'Lời mời này đã được dùng, nhưng chưa kiểm tra được có phải chính bạn đã nhận nó hay không. Hãy thử lại.',
+                  retryable: true,
+                });
+              }
+              return;
             }
           } finally {
             retry.cancel();
@@ -103,7 +118,7 @@ export function Join() {
       })
       .finally(() => {
         timeout.cancel();
-        if (!stale) setPreviewLoading(false);
+        if (!stale && !redirecting) setPreviewLoading(false);
       });
     return () => { stale = true; timeout.cancel(); };
   }, [token, previewAttempt]); // eslint-disable-line react-hooks/exhaustive-deps -- adoptFamilySession không đổi hành vi giữa các lần vẽ
