@@ -1,0 +1,279 @@
+import { spawn, ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import Database, { Database as Db } from 'better-sqlite3';
+import { io, Socket } from 'socket.io-client';
+
+/**
+ * Bộ thử chạy SERVER THẬT trong một tiến trình con: thư mục làm việc là một thư mục tạm (DB ở
+ * `<tạm>/data/giapha.db`, ảnh ở `<tạm>/uploads`), cổng ngẫu nhiên. Mọi biến môi trường mang bí mật
+ * được đặt giá trị giả hoặc để trống ngay tại đây, nên dù máy có file `.env` thật thì bộ thử cũng
+ * không dùng tới nó (dotenv không ghi đè biến đã đặt, kể cả biến đặt là chuỗi rỗng).
+ */
+
+const SERVER_ROOT = path.resolve(__dirname, '..', '..');
+const ENTRY = path.join(SERVER_ROOT, 'src', 'index.ts');
+const TSX_LOADER = pathToFileURL(require.resolve('tsx')).href;
+
+const START_TIMEOUT_MS = 30_000;
+const STOP_TIMEOUT_MS = 10_000;
+
+export interface TestServer {
+  /** Địa chỉ gốc, không có dấu / cuối: http://127.0.0.1:<cổng> */
+  url: string;
+  /** Thư mục tạm của lần chạy này (chứa data/ và uploads/). */
+  dir: string;
+  dbPath: string;
+  uploadDir: string;
+  /** Mở DB chỉ-đọc để đối chiếu dữ liệu. Nơi gọi phải đóng. */
+  openDb(): Db;
+  /** Những gì server đã in ra, để đưa vào thông báo khi một phép thử hỏng. */
+  output(): string;
+  stop(): Promise<void>;
+}
+
+async function freePort(): Promise<number> {
+  const probe = net.createServer();
+  probe.listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const { port } = probe.address() as net.AddressInfo;
+  probe.close();
+  await once(probe, 'close');
+  return port;
+}
+
+function testEnv(port: number): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    PORT: String(port),
+    JWT_SECRET: 'bi-mat-gia-chi-dung-cho-bo-thu',
+    SESSION_SECRET: 'bi-mat-phien-gia-chi-dung-cho-bo-thu',
+    CLIENT_ORIGIN: 'http://localhost:5101',
+    SERVER_BASE: `http://127.0.0.1:${port}`,
+    // Một lớp proxy giả: mỗi người dùng thử gửi X-Forwarded-For riêng nên không vướng giới hạn theo IP
+    TRUST_PROXY: '1',
+    GOOGLE_CLIENT_ID: '',
+    GOOGLE_CLIENT_SECRET: '',
+    FACEBOOK_APP_ID: '',
+    FACEBOOK_APP_SECRET: '',
+    OAUTH_REAUTH_STRICT: '',
+    GARAGE_ENDPOINT: '',
+    GARAGE_KEY_ID: '',
+    GARAGE_SECRET_KEY: '',
+    GARAGE_BUCKET: '',
+    GARAGE_PUBLIC_URL: '',
+    DB_BACKUP_KEEP: '0',
+    TSX_TSCONFIG_PATH: path.join(SERVER_ROOT, 'tsconfig.json'),
+  };
+}
+
+async function waitUntilHealthy(url: string, child: ChildProcess, output: () => string): Promise<void> {
+  const deadline = Date.now() + START_TIMEOUT_MS;
+  let lastError: unknown = null;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) {
+      throw new Error(`Server thử thoát sớm với mã ${child.exitCode}:\n${output()}`);
+    }
+    try {
+      const res = await fetch(`${url}/api/health`);
+      if (res.ok) return;
+      lastError = new Error(`/api/health trả ${res.status}`);
+    } catch (err) {
+      lastError = err; // chưa nghe cổng: thử lại
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw new Error(`Server thử không sẵn sàng sau ${START_TIMEOUT_MS} ms (${String(lastError)}):\n${output()}`);
+}
+
+/**
+ * Khởi động một server thử. `prepare` chạy sau khi tạo thư mục tạm và TRƯỚC khi server chạy, để
+ * đặt sẵn một DB kiểu cũ vào `<dir>/data/giapha.db` khi cần thử migration.
+ */
+export async function startServer(prepare?: (dir: string) => void | Promise<void>): Promise<TestServer> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'giapha-thu-'));
+  const dbPath = path.join(dir, 'data', 'giapha.db');
+  const uploadDir = path.join(dir, 'uploads');
+  const removeDir = () => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+
+  let child: ChildProcess | null = null;
+  const chunks: string[] = [];
+  const output = () => chunks.join('');
+
+  try {
+    if (prepare) await prepare(dir);
+    const port = await freePort();
+    const url = `http://127.0.0.1:${port}`;
+    child = spawn(process.execPath, ['--import', TSX_LOADER, ENTRY], {
+      cwd: dir,
+      env: testEnv(port),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    child.stdout?.on('data', (d: Buffer) => chunks.push(d.toString()));
+    child.stderr?.on('data', (d: Buffer) => chunks.push(d.toString()));
+    const running = child;
+    await waitUntilHealthy(url, running, output);
+
+    const stop = async (): Promise<void> => {
+      if (running.exitCode === null && running.signalCode === null) {
+        const exited = once(running, 'exit');
+        running.kill();
+        const timer = setTimeout(() => running.kill('SIGKILL'), STOP_TIMEOUT_MS);
+        try { await exited; } finally { clearTimeout(timer); }
+      }
+      removeDir();
+    };
+
+    return {
+      url, dir, dbPath, uploadDir, output, stop,
+      openDb: () => new Database(dbPath, { readonly: true, fileMustExist: true }),
+    };
+  } catch (err) {
+    // Không để lại tiến trình hay thư mục tạm khi khởi động hỏng
+    if (child && child.exitCode === null) {
+      const exited = once(child, 'exit');
+      child.kill();
+      await exited;
+    }
+    removeDir();
+    throw err;
+  }
+}
+
+// ── HTTP ─────────────────────────────────────────────────────────────────────
+
+export interface ApiResult<T = any> { // eslint-disable-line @typescript-eslint/no-explicit-any
+  status: number;
+  body: T;
+  /** Nguyên văn phản hồi: dùng để dò xem có lọt dữ liệu của gia đình khác không. */
+  text: string;
+}
+
+export interface Actor {
+  token: string;
+  /** IP giả của người này (xem TRUST_PROXY ở trên). */
+  ip: string;
+}
+
+let nextIp = 1;
+/** Một IP giả chưa ai dùng trong lần chạy này. */
+export function freshIp(): string {
+  const n = nextIp++;
+  return `10.${(n >> 16) & 255}.${(n >> 8) & 255}.${n & 255}`;
+}
+
+export async function call<T = any>( // eslint-disable-line @typescript-eslint/no-explicit-any
+  server: TestServer,
+  method: string,
+  route: string,
+  opts: { as?: Actor | null; body?: unknown; form?: FormData; headers?: Record<string, string> } = {},
+): Promise<ApiResult<T>> {
+  const headers: Record<string, string> = { ...opts.headers };
+  if (opts.as) {
+    headers.Authorization = `Bearer ${opts.as.token}`;
+    headers['X-Forwarded-For'] = opts.as.ip;
+  } else if (!headers['X-Forwarded-For']) {
+    headers['X-Forwarded-For'] = freshIp();
+  }
+  let body: BodyInit | undefined;
+  if (opts.form) {
+    body = opts.form;
+  } else if (opts.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    body = JSON.stringify(opts.body);
+  }
+  const res = await fetch(`${server.url}${route}`, { method, headers, body, redirect: 'manual' });
+  const text = await res.text();
+  let parsed: unknown = null;
+  if (text) {
+    try { parsed = JSON.parse(text); } catch { parsed = text; } // phản hồi không phải JSON (vd. file ảnh, "Unauthorized")
+  }
+  return { status: res.status, body: parsed as T, text };
+}
+
+export interface Registered extends Actor {
+  id: string;
+  email: string;
+  password: string;
+  name: string;
+}
+
+let nextUser = 1;
+
+/** Đăng ký một tài khoản mới bằng email + mật khẩu. Ném lỗi nếu server không trả 201. */
+export async function register(server: TestServer, name: string): Promise<Registered> {
+  const n = nextUser++;
+  const email = `thu${n}.${Date.now()}@example.test`;
+  const password = `mat-khau-thu-${n}`;
+  const ip = freshIp();
+  const res = await call(server, 'POST', '/api/auth/register', {
+    body: { name, email, password },
+    headers: { 'X-Forwarded-For': ip },
+  });
+  if (res.status !== 201) {
+    throw new Error(`Đăng ký "${name}" trả ${res.status}: ${res.text}`);
+  }
+  return { id: res.body.user.id, token: res.body.token, ip, email, password, name };
+}
+
+// ── Socket ───────────────────────────────────────────────────────────────────
+
+export interface TestSocket {
+  socket: Socket;
+  /** Mọi sự kiện đã nhận, theo thứ tự. */
+  events: { event: string; args: unknown[] }[];
+  /** Các lần nhận sự kiện `event`. */
+  received(event: string): unknown[][];
+  /** Chờ tới khi nhận sự kiện `event` (kể cả đã nhận trước đó). Ném lỗi khi quá giờ. */
+  waitFor(event: string, timeoutMs?: number): Promise<unknown[]>;
+  close(): void;
+}
+
+/** Nối socket bằng token. Ném lỗi nếu server từ chối bắt tay. */
+export async function connectSocket(server: TestServer, actor: Actor): Promise<TestSocket> {
+  const socket = io(server.url, {
+    auth: { token: actor.token },
+    transports: ['websocket'],
+    reconnection: false,
+    forceNew: true,
+    extraHeaders: { 'X-Forwarded-For': actor.ip },
+  });
+  const events: { event: string; args: unknown[] }[] = [];
+  const waiters: { event: string; resolve: (args: unknown[]) => void }[] = [];
+  socket.onAny((event: string, ...args: unknown[]) => {
+    events.push({ event, args });
+    for (let i = waiters.length - 1; i >= 0; i--) {
+      if (waiters[i].event === event) waiters.splice(i, 1)[0].resolve(args);
+    }
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    socket.once('connect', () => resolve());
+    socket.once('connect_error', (err: Error) => reject(new Error(`Socket bị từ chối: ${err.message}`)));
+  });
+
+  return {
+    socket,
+    events,
+    received: (event) => events.filter(e => e.event === event).map(e => e.args),
+    waitFor: (event, timeoutMs = 3000) => {
+      const seen = events.find(e => e.event === event);
+      if (seen) return Promise.resolve(seen.args);
+      return new Promise<unknown[]>((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error(`Không nhận được sự kiện "${event}" sau ${timeoutMs} ms`)),
+          timeoutMs,
+        );
+        waiters.push({ event, resolve: (args) => { clearTimeout(timer); resolve(args); } });
+      });
+    },
+    close: () => { socket.close(); },
+  };
+}
+
+/** Cho các sự kiện socket đang trên đường có thời gian tới nơi trước khi khẳng định "không nhận được". */
+export const settle = (ms = 300): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
