@@ -30,26 +30,6 @@ export interface FamilyRequest extends AuthRequest {
   familyRole: FamilyRole;
 }
 
-/**
- * QUYỀN ADMIN TOÀN MÁY CHỦ KIỂU CŨ (đọc `users.role`). Chỉ còn để các route chưa chuyển sang
- * theo-gia-đình biên dịch được; route đã chuyển dùng `req.familyRole` / `requireFamilyAdmin`.
- * @deprecated sẽ bị xoá khi mọi route đã chuyển xong.
- */
-export function isAdmin(userId: string | undefined): boolean {
-  if (!userId) return false;
-  const row = db.prepare('SELECT role FROM users WHERE id = ?').get(userId) as { role?: string } | undefined;
-  return row?.role === 'admin';
-}
-
-/** @deprecated xem `isAdmin`; dùng `requireFamilyAdmin`. */
-export function requireAdmin(req: AuthRequest, res: Response, next: NextFunction): void {
-  if (!isAdmin(req.userId)) {
-    res.status(403).json({ error: 'Chỉ quản trị viên mới có quyền này' });
-    return;
-  }
-  next();
-}
-
 /** Lấy JWT từ Authorization header hoặc query param `?t=` (dùng cho image URLs) */
 export function extractToken(req: Request): string | null {
   const header = req.headers.authorization;
