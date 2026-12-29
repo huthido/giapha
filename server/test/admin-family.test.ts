@@ -3,17 +3,16 @@ import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
 import sharp from 'sharp';
-import { startServer, register, joinByInvite, switchFamily, call, writeDb, TestServer, Registered } from './helpers/harness';
-import { startSideApp, SideApp } from './helpers/side-app';
+import {
+  startServer, register, joinByInvite, switchFamily, call, writeDb, connectSocket, settle, TestServer, Registered,
+} from './helpers/harness';
 import {
   buildWorld, expectStatus, assertNoLeak, expectFamilyUntouched, peopleOf, World, A_MARK, B_MARK,
 } from './helpers/world';
 
 // Quản trị gia đình (đổi tên) và quản trị MÁY CHỦ (danh sách gia đình, xoá cả một gia đình).
-// Hai router này chưa được gắn vào index.ts nên được gọi qua app phụ (xem helpers/side-app.ts).
 
 let server: TestServer;
-let side: SideApp;
 let w: World;
 /** Tài khoản đầu tiên của máy chủ = quản trị máy chủ; không thuộc gia đình nào. */
 let root: Registered;
@@ -37,22 +36,18 @@ before(async () => {
   server = await startServer();
   root = await register(server, 'Quản Trị Máy Chủ');
   w = await buildWorld(server);
-  side = await startSideApp(server);
 });
-after(async () => {
-  await side?.stop();
-  await server?.stop();
-});
+after(async () => { await server?.stop(); });
 
 describe('gia đình của tôi', () => {
   test('tạo gia đình qua API: người tạo là admin, token trả về mở đúng gia đình đó', async () => {
-    const mine = await expectStatus(side.server, 200, 'GET', '/api/families', { as: w.outsider });
+    const mine = await expectStatus(server, 200, 'GET', '/api/families', { as: w.outsider });
     assert.deepEqual(mine.body, []);
-    await expectStatus(side.server, 400, 'POST', '/api/families', { as: w.outsider, body: { name: '   ' } });
-    await expectStatus(side.server, 400, 'POST', '/api/families', { as: w.outsider, body: { name: 'x'.repeat(200) } });
-    await expectStatus(side.server, 401, 'POST', '/api/families', { body: { name: 'Không đăng nhập' } });
+    await expectStatus(server, 400, 'POST', '/api/families', { as: w.outsider, body: { name: '   ' } });
+    await expectStatus(server, 400, 'POST', '/api/families', { as: w.outsider, body: { name: 'x'.repeat(200) } });
+    await expectStatus(server, 401, 'POST', '/api/families', { body: { name: 'Không đăng nhập' } });
 
-    const created = await expectStatus(side.server, 201, 'POST', '/api/families', { as: w.outsider, body: { name: '  Nhà   Mới  ' } });
+    const created = await expectStatus(server, 201, 'POST', '/api/families', { as: w.outsider, body: { name: '  Nhà   Mới  ' } });
     assert.equal(created.body.family_name, 'Nhà Mới');
     assert.equal(created.body.role, 'admin');
     const founder = { ...w.outsider, token: created.body.token as string };
@@ -61,20 +56,31 @@ describe('gia đình của tôi', () => {
     const tree = await expectStatus(server, 200, 'GET', '/api/family/tree', { as: founder });
     assert.deepEqual(tree.body.nodes.map((n: { user_id: string }) => n.user_id), [w.outsider.id]);
     assertNoLeak(tree, [A_MARK, B_MARK], 'cây của gia đình mới tạo');
-    const list = await expectStatus(side.server, 200, 'GET', '/api/families', { as: w.bothInA });
+    const list = await expectStatus(server, 200, 'GET', '/api/families', { as: w.bothInA });
     assert.deepEqual(list.body.map((f: { id: string }) => f.id).sort(), [w.A.family.id, w.B.family.id].sort());
   });
 
   test('đổi tên: chỉ admin của gia đình đang mở, và chỉ gia đình đó đổi', async () => {
-    await expectStatus(side.server, 403, 'PUT', '/api/families/current', { as: w.A.member, body: { name: 'Tên trộm' } });
-    await expectStatus(side.server, 403, 'PUT', '/api/families/current', { as: root, body: { name: 'Tên trộm' } });
-    await expectStatus(side.server, 400, 'PUT', '/api/families/current', { as: w.A.admin, body: { name: '' } });
-    await expectFamilyUntouched(server, w.B.family.id, async () => {
-      const renamed = await expectStatus(side.server, 200, 'PUT', '/api/families/current', {
-        as: w.A.admin, body: { name: `Họ Nguyễn ${A_MARK}`, id: w.B.family.id, family_id: w.B.family.id },
+    await expectStatus(server, 403, 'PUT', '/api/families/current', { as: w.A.member, body: { name: 'Tên trộm' } });
+    await expectStatus(server, 403, 'PUT', '/api/families/current', { as: root, body: { name: 'Tên trộm' } });
+    await expectStatus(server, 400, 'PUT', '/api/families/current', { as: w.A.admin, body: { name: '' } });
+    const inA = await connectSocket(server, w.A.member);
+    const inB = await connectSocket(server, w.B.member);
+    try {
+      await expectFamilyUntouched(server, w.B.family.id, async () => {
+        const renamed = await expectStatus(server, 200, 'PUT', '/api/families/current', {
+          as: w.A.admin, body: { name: `Họ Nguyễn ${A_MARK}`, id: w.B.family.id, family_id: w.B.family.id },
+        });
+        assert.deepEqual(renamed.body, { id: w.A.family.id, name: `Họ Nguyễn ${A_MARK}` });
       });
-      assert.deepEqual(renamed.body, { id: w.A.family.id, name: `Họ Nguyễn ${A_MARK}` });
-    });
+      // tên mới được báo ngay cho người đang mở gia đình đó, và chỉ cho họ
+      assert.deepEqual(await inA.waitFor('family:renamed'), [{ id: w.A.family.id, name: `Họ Nguyễn ${A_MARK}` }]);
+      await settle();
+      assert.deepEqual(inB.received('family:renamed'), []);
+    } finally {
+      inA.close();
+      inB.close();
+    }
     const me = await expectStatus(server, 200, 'GET', '/api/auth/me', { as: w.A.member });
     assert.equal(me.body.family_name, `Họ Nguyễn ${A_MARK}`);
     assert.equal(one<{ name: string }>('SELECT name FROM families WHERE id = ?', w.B.family.id).name, w.B.family.name);
@@ -126,14 +132,14 @@ describe('xoá tài khoản trong một gia đình', () => {
 describe('quản trị máy chủ', () => {
   test('chỉ quản trị máy chủ xem được danh sách; danh sách chỉ có tên, số thành viên, ngày tạo', async () => {
     for (const actor of [w.A.admin, w.B.admin, w.A.member, w.bothInA]) {
-      await expectStatus(side.server, 403, 'GET', '/api/server-admin/families', { as: actor });
-      await expectStatus(side.server, 403, 'DELETE', `/api/server-admin/families/${w.B.family.id}`, {
+      await expectStatus(server, 403, 'GET', '/api/server-admin/families', { as: actor });
+      await expectStatus(server, 403, 'DELETE', `/api/server-admin/families/${w.B.family.id}`, {
         as: actor, body: { confirm_name: w.B.family.name, admin_password: actor.password },
       });
     }
-    await expectStatus(side.server, 401, 'GET', '/api/server-admin/families');
+    await expectStatus(server, 401, 'GET', '/api/server-admin/families');
 
-    const list = await expectStatus(side.server, 200, 'GET', '/api/server-admin/families', { as: root });
+    const list = await expectStatus(server, 200, 'GET', '/api/server-admin/families', { as: root });
     const b = list.body.find((f: { id: string }) => f.id === w.B.family.id);
     assert.deepEqual(Object.keys(b).sort(), ['created_at', 'id', 'member_count', 'name']);
     assert.equal(b.member_count, count('family_members', w.B.family.id));
@@ -163,7 +169,7 @@ describe('quản trị máy chủ', () => {
     assert.equal(login.status, 200, 'mật khẩu của quản trị máy chủ đã bị đổi');
     // gỡ khỏi gia đình thì được, và quyền máy chủ còn nguyên
     await expectStatus(server, 200, 'DELETE', `/api/users/${root.id}/membership`, { as: w.A.admin });
-    await expectStatus(side.server, 200, 'GET', '/api/server-admin/families', { as: rootInA });
+    await expectStatus(server, 200, 'GET', '/api/server-admin/families', { as: rootInA });
   });
 
   test('xoá một gia đình: phải gõ đúng tên và đúng mật khẩu; xoá sạch gia đình đó, không đụng gia đình khác', async () => {
@@ -193,11 +199,11 @@ describe('quản trị máy chủ', () => {
     const target = `/api/server-admin/families/${w.B.family.id}`;
     const usersBefore = one<{ n: number }>('SELECT COUNT(*) AS n FROM users').n;
     await expectFamilyUntouched(server, w.B.family.id, async () => {
-      await expectStatus(side.server, 400, 'DELETE', target, { as: root, body: { admin_password: root.password } });
-      await expectStatus(side.server, 400, 'DELETE', target, { as: root, body: { confirm_name: 'Sai tên', admin_password: root.password } });
-      await expectStatus(side.server, 400, 'DELETE', target, { as: root, body: { confirm_name: w.B.family.name } });
-      await expectStatus(side.server, 400, 'DELETE', target, { as: root, body: { confirm_name: w.B.family.name, admin_password: 'sai-mat-khau' } });
-      await expectStatus(side.server, 404, 'DELETE', '/api/server-admin/families/khong-co', {
+      await expectStatus(server, 400, 'DELETE', target, { as: root, body: { admin_password: root.password } });
+      await expectStatus(server, 400, 'DELETE', target, { as: root, body: { confirm_name: 'Sai tên', admin_password: root.password } });
+      await expectStatus(server, 400, 'DELETE', target, { as: root, body: { confirm_name: w.B.family.name } });
+      await expectStatus(server, 400, 'DELETE', target, { as: root, body: { confirm_name: w.B.family.name, admin_password: 'sai-mat-khau' } });
+      await expectStatus(server, 404, 'DELETE', '/api/server-admin/families/khong-co', {
         as: root, body: { confirm_name: w.B.family.name, admin_password: root.password },
       });
     });
@@ -206,13 +212,31 @@ describe('quản trị máy chủ', () => {
     // bằng một người khác). Cho họ mở A trước để phép so "A không đổi gì" dưới đây vẫn chặt.
     await switchFamily(server, w.bothInB, w.A.family.id);
     assert.equal(one<{ last_family_id: string }>('SELECT last_family_id FROM users WHERE id = ?', w.B.member.id).last_family_id, w.B.family.id);
+    const inB = await connectSocket(server, w.B.member);
+    const inA = await connectSocket(server, w.A.member);
+    const kicked = new Promise<void>(resolve => inB.socket.once('disconnect', () => resolve()));
     await expectFamilyUntouched(server, w.A.family.id, async () => {
-      const done = await expectStatus(side.server, 200, 'DELETE', target, {
+      const done = await expectStatus(server, 200, 'DELETE', target, {
         as: root, body: { confirm_name: w.B.family.name, admin_password: root.password },
       });
       assert.equal(done.body.removed_profiles, 1);
       assert.equal(done.body.files_not_removed, 0);
     });
+    // người đang mở gia đình vừa bị xoá bị ngắt kết nối; người của gia đình khác không bị gì, không nghe gì
+    try {
+      await Promise.race([
+        kicked,
+        settle(3000).then(() => { throw new Error('socket của gia đình bị xoá không bị ngắt'); }),
+      ]);
+      assert.equal(inA.socket.connected, true);
+      const heard = JSON.stringify(inA.events);
+      for (const mark of [B_MARK, w.B.family.id, ...peopleOf(w.B)]) {
+        assert.equal(heard.includes(mark), false, `socket của A nghe được "${mark}" khi B bị xoá`);
+      }
+    } finally {
+      inA.close();
+      inB.close();
+    }
 
     assert.equal(one<{ last_family_id: string | null }>('SELECT last_family_id FROM users WHERE id = ?', w.B.member.id).last_family_id, null);
     // không còn dòng nào của B
@@ -248,9 +272,9 @@ describe('quản trị máy chủ', () => {
     // người ở cả hai nhà vẫn dùng A bình thường
     const feed = await expectStatus(server, 200, 'GET', '/api/posts', { as: w.bothInA });
     assertNoLeak(feed, [B_MARK], 'bảng tin A sau khi xoá B');
-    const list = await expectStatus(side.server, 200, 'GET', '/api/server-admin/families', { as: root });
+    const list = await expectStatus(server, 200, 'GET', '/api/server-admin/families', { as: root });
     assert.equal(list.body.some((f: { id: string }) => f.id === w.B.family.id), false);
     // xoá lần hai: không còn gì để xoá
-    await expectStatus(side.server, 404, 'DELETE', target, { as: root, body: { confirm_name: w.B.family.name, admin_password: root.password } });
+    await expectStatus(server, 404, 'DELETE', target, { as: root, body: { confirm_name: w.B.family.name, admin_password: root.password } });
   });
 });

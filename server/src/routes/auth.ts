@@ -2,7 +2,6 @@ import { Router, Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
 import rateLimit from 'express-rate-limit';
-import type { Server } from 'socket.io';
 import db from '../db/database';
 import {
   signJWT, verifyJWT, requireFamilyAdmin, inFamily, currentFamily, reissueForFamily, pinnedFamilyOf, AuthRequest,
@@ -12,7 +11,7 @@ import { isManagedEmail } from '../lib/relations';
 import { hasPasswordLogin, passwordLimiter, confirmOwnIdentity } from '../lib/passwords';
 import { defaultFamilyOf, isFamilyMember, rememberFamily, roleInFamily, sessionFamilyFields } from '../lib/families';
 import { soleFamilyAccount } from '../lib/scope';
-import { bindIO, disconnectAccount } from '../socket/rooms';
+import { disconnectAccount } from '../socket/rooms';
 
 const router = Router();
 
@@ -22,8 +21,6 @@ const router = Router();
  */
 const PUBLIC_SELF_COLUMNS = 'id, name, email, avatar, bio, date_of_birth, phone, address, cover_photo';
 
-/** index.ts gọi lúc khởi động; máy chủ socket dùng chung nằm ở socket/rooms.ts. */
-export function setAuthIO(io: Server) { bindIO(io); }
 
 // Throttle credential endpoints to slow down brute-force / signup spam.
 const authLimiter = rateLimit({

@@ -196,9 +196,7 @@ describe('file tải lên thuộc về gia đình', () => {
 
   const fetchFile = (file: string, as: Registered) => call(server, 'GET', `/uploads/${file}?t=${as.token}`);
 
-  // Route GET /uploads/:filename nằm trong index.ts, file đang bị nhánh sao lưu giữ: handler mới
-  // (routes/files.ts) đã viết nhưng chưa được gắn. Bỏ `todo` khi đã gắn.
-  test('GET /uploads: người của A không tải được file của B', { todo: 'chờ gắn serveUpload vào index.ts' }, async () => {
+  test('GET /uploads: người của A không tải được file của B', async () => {
     for (const actor of [w.A.admin, w.A.member, w.bothInA, w.outsider]) {
       for (const file of [b.postImage, b.photoFile, b.chatFile, b.avatarFile]) {
         assert.equal((await fetchFile(file, actor)).status, 404, `${actor.name} tải được ${file} của B`);

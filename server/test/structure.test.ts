@@ -47,14 +47,6 @@ const NO_FAMILY_GUARD: Record<string, { login: boolean; why: string }> = {
   'GET /api/shares/view/:token': { login: false, why: 'link chia sẻ cây công khai theo thiết kế; lọc theo gia đình của link' },
 };
 
-/**
- * TẠM THỜI: hai router đã viết nhưng index.ts (đang chờ nhánh sao lưu gộp vào main) chưa gắn.
- * Khi index.ts đã gắn chúng thì xoá danh sách này: mọi file trong routes/ phải được gắn thật.
- */
-const NOT_MOUNTED_YET: Record<string, string> = {
-  'families.ts': '/api/families',
-  'server-admin.ts': '/api/server-admin',
-};
 /** File trong routes/ không phải router (chỉ xuất hàm xử lý cho index.ts dùng). */
 const NOT_A_ROUTER = new Set(['files.ts']);
 
@@ -98,7 +90,7 @@ before(async () => {
   closeDb = () => db.close();
   auth = load('middleware/auth');
 
-  const mounts = new Map([...mountsFromIndex(), ...Object.entries(NOT_MOUNTED_YET)]);
+  const mounts = mountsFromIndex();
   for (const [file, mount] of mounts) {
     const router = load<{ default: { stack: Layer[] } }>(`routes/${file.replace(/\.ts$/, '')}`).default;
     const routerLevel: unknown[] = [];
@@ -123,10 +115,7 @@ test('mọi file trong routes/ đều được gắn (hoặc nằm trong danh s�
   const mounted = mountsFromIndex();
   for (const file of fs.readdirSync(path.join(SRC, 'routes'))) {
     if (NOT_A_ROUTER.has(file)) continue;
-    assert.ok(mounted.has(file) || file in NOT_MOUNTED_YET, `routes/${file} chưa được gắn trong index.ts nên không được kiểm ở đây`);
-  }
-  for (const file of Object.keys(NOT_MOUNTED_YET)) {
-    assert.ok(!mounted.has(file), `routes/${file} đã được gắn trong index.ts: xoá nó khỏi NOT_MOUNTED_YET`);
+    assert.ok(mounted.has(file), `routes/${file} chưa được gắn trong index.ts nên không được kiểm ở đây`);
   }
 });
 
@@ -173,7 +162,7 @@ test('không file nào phát sự kiện socket cho mọi kết nối (chỉ đ�
   assert.deepEqual(found, []);
 });
 
-test('index.ts không còn io.emit', { todo: 'index.ts chờ nhánh sao lưu gộp vào main; socket/presence.ts registerPresence đã sẵn để thay' }, () => {
+test('index.ts không còn io.emit', () => {
   assert.deepEqual(broadcastsIn('index.ts'), []);
 });
 

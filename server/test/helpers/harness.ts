@@ -8,9 +8,6 @@ import { pathToFileURL } from 'node:url';
 import Database, { Database as Db } from 'better-sqlite3';
 import { io, Socket } from 'socket.io-client';
 import jwt from 'jsonwebtoken';
-import { migrateFamilies } from '../../src/db/migrate-families';
-import { installFamilyGuards } from '../../src/db/family-guards';
-import { buildLegacyDb } from './legacy';
 
 /**
  * Bộ thử chạy SERVER THẬT trong một tiến trình con: thư mục làm việc là một thư mục tạm (DB ở
@@ -44,6 +41,8 @@ export interface TestServer {
    * khẳng định của nó đều đạt. Truyền `allowServerErrors` khi phép thử cố ý gây lỗi máy chủ.
    */
   stop(options?: { allowServerErrors?: boolean }): Promise<void>;
+  /** Dừng tiến trình server rồi chạy lại trên CÙNG thư mục (cùng DB, cùng cổng), như một lần Redeploy. */
+  restart(): Promise<void>;
   /** `call` ghi lại ở đây mỗi phản hồi 5xx nó nhận được. */
   serverErrors: string[];
 }
@@ -126,31 +125,12 @@ async function waitUntilHealthy(url: string, child: ChildProcess, output: () => 
 }
 
 /**
- * Đặt sẵn vào `<dir>/data/giapha.db` một DB trống đã ở cấu trúc nhiều gia đình (cấu trúc cũ →
- * migrateFamilies → trigger chặn).
- *
- * TẠM THỜI: server chưa tự chạy migration này lúc khởi động (việc nối vào db/database.ts chờ
- * nhánh sao lưu được gộp vào main). Khi đã nối, bỏ hàm này khỏi giá trị mặc định của startServer:
- * server tự đưa một DB mới tinh về đúng cấu trúc.
- */
-export function prepareMigratedDb(dir: string): void {
-  const legacy = buildLegacyDb(dir, { empty: true });
-  const db = new Database(legacy.dbPath);
-  try {
-    db.pragma('foreign_keys = ON');
-    migrateFamilies(db, { backupDir: legacy.backupDir, uploadDir: legacy.uploadDir, log: () => undefined });
-    installFamilyGuards(db);
-  } finally {
-    db.close();
-  }
-}
-
-/**
  * Khởi động một server thử. `prepare` chạy sau khi tạo thư mục tạm và TRƯỚC khi server chạy, để
- * đặt sẵn một DB vào `<dir>/data/giapha.db` (mặc định: DB trống ở cấu trúc nhiều gia đình).
+ * đặt sẵn một DB vào `<dir>/data/giapha.db`. Mặc định không đặt gì: server tự dựng một DB mới
+ * tinh và tự đưa nó về cấu trúc nhiều gia đình, đúng như lần chạy đầu trên một máy chủ mới.
  */
 export async function startServer(
-  prepare: (dir: string) => void | Promise<void> = prepareMigratedDb,
+  prepare: (dir: string) => void | Promise<void> = () => undefined,
 ): Promise<TestServer> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'giapha-thu-'));
   const dbPath = path.join(dir, 'data', 'giapha.db');
@@ -177,23 +157,34 @@ export async function startServer(
     await prepare(dir);
     const port = await freePort();
     const url = `http://127.0.0.1:${port}`;
-    child = spawn(process.execPath, ['--import', TSX_LOADER, ENTRY], {
-      cwd: dir,
-      env: testEnv(port),
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    child.stdout?.on('data', (d: Buffer) => chunks.push(d.toString()));
-    child.stderr?.on('data', (d: Buffer) => chunks.push(d.toString()));
-    const running = child;
-    await waitUntilHealthy(url, running, output);
+    const launch = async (): Promise<ChildProcess> => {
+      const proc = spawn(process.execPath, ['--import', TSX_LOADER, ENTRY], {
+        cwd: dir,
+        env: testEnv(port),
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      child = proc; // gán ngay: khởi động hỏng thì khối catch bên dưới vẫn dừng được nó
+      proc.stdout?.on('data', (d: Buffer) => chunks.push(d.toString()));
+      proc.stderr?.on('data', (d: Buffer) => chunks.push(d.toString()));
+      await waitUntilHealthy(url, proc, output);
+      return proc;
+    };
+    let running = await launch();
 
     const serverErrors: string[] = [];
+    /** Server tự thoát giữa phép thử (ngoại lệ không ai bắt làm sập tiến trình) thì không để lại
+     *  dòng log nào có tiền tố nhận ra được, chỉ có mã thoát: phải ghi lại TRƯỚC khi dừng nó. */
+    let diedOnItsOwn: string | null = null;
+    const noteIfDead = () => {
+      if (hasExited(running)) diedOnItsOwn ??= `server đã tự thoát (mã ${running.exitCode}, tín hiệu ${running.signalCode})`;
+    };
+    const restart = async (): Promise<void> => {
+      noteIfDead();
+      await terminate(running);
+      running = await launch();
+    };
     const stop = async (options: { allowServerErrors?: boolean } = {}): Promise<void> => {
-      // Ghi lại TRƯỚC khi dừng: server tự thoát giữa phép thử (ngoại lệ không ai bắt làm sập tiến
-      // trình) thì không để lại dòng log nào có tiền tố nhận ra được, chỉ có mã thoát.
-      const diedOnItsOwn = hasExited(running)
-        ? `server đã tự thoát (mã ${running.exitCode}, tín hiệu ${running.signalCode})`
-        : null;
+      noteIfDead();
       await terminate(running);
       removeDir();
       if (options.allowServerErrors) return;
@@ -208,7 +199,7 @@ export async function startServer(
     };
 
     return {
-      url, dir, dbPath, uploadDir, output, stop, serverErrors,
+      url, dir, dbPath, uploadDir, output, stop, restart, serverErrors,
       openDb: () => new Database(dbPath, { readonly: true, fileMustExist: true }),
     };
   } catch (err) {
@@ -311,29 +302,18 @@ export async function login(server: TestServer, who: Registered): Promise<Regist
 export interface TestFamily { id: string; name: string }
 
 /**
- * Tạo một gia đình với `founder` là admin, trả về gia đình và token MỚI của founder (mở gia đình đó).
- *
- * TẠM THỜI ghi thẳng vào DB: route POST /api/families đã viết nhưng chưa được gắn vào index.ts
- * (file đó đang chờ nhánh sao lưu). Khi đã gắn, đổi hàm này sang gọi route.
+ * Tạo một gia đình với `founder` là admin bằng đúng đường người dùng thật đi (POST /api/families),
+ * trả về gia đình và token MỚI của founder (mở gia đình đó).
  */
 export async function createFamily(
   server: TestServer, founder: Registered, name: string,
 ): Promise<{ family: TestFamily; founder: Registered }> {
-  const id = `fam-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Math.random().toString(36).slice(2, 8)}`;
-  const db = new Database(server.dbPath, { fileMustExist: true });
-  try {
-    db.pragma('foreign_keys = ON');
-    db.transaction(() => {
-      db.prepare('INSERT INTO families (id, name, created_by) VALUES (?, ?, ?)').run(id, name, founder.id);
-      db.prepare(`INSERT INTO family_members (family_id, user_id, role) VALUES (?, ?, 'admin')`).run(id, founder.id);
-      db.prepare(
-        'INSERT INTO family_nodes (id, family_id, user_id, generation, pos_x, pos_y) VALUES (?, ?, ?, 0, 400, 100)'
-      ).run(`node-${id}-${founder.id}`, id, founder.id);
-    })();
-  } finally {
-    db.close();
-  }
-  return { family: { id, name }, founder: await switchFamily(server, founder, id) };
+  const res = await call(server, 'POST', '/api/families', { as: founder, body: { name } });
+  if (res.status !== 201) throw new Error(`"${founder.name}" tạo gia đình "${name}" trả ${res.status}: ${res.text}`);
+  return {
+    family: { id: res.body.family_id, name: res.body.family_name },
+    founder: { ...founder, token: res.body.token },
+  };
 }
 
 /** Đổi gia đình đang mở: trả về cùng người đó với token của gia đình `familyId`. */

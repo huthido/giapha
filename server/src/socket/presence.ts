@@ -4,12 +4,6 @@ import { emitToFamily } from './rooms';
 import { bindSocketFamily } from './session';
 
 /**
- * @deprecated Danh sách trực tuyến TOÀN MÁY CHỦ, index.ts còn dùng (phát `user-online` cho mọi
- * socket) cho tới khi đổi sang `registerPresence` bên dưới. Không dùng ở chỗ mới.
- */
-export const onlineUsers = new Map<string, Set<string>>();
-
-/**
  * Trạng thái trực tuyến THEO GIA ĐÌNH: gia đình → người → các socket của người đó đang mở gia đình
  * ấy. Một người có thể nối từ nhiều tab / máy, nên chỉ coi là rời khi socket cuối cùng (của gia
  * đình đó) ngắt. Người ở cả A và B đang mở A thì chỉ "trực tuyến" với A.

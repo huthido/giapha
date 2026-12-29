@@ -1,6 +1,8 @@
 import Database, { Database as DatabaseType } from 'better-sqlite3';
 import path from 'path';
 import fs from 'fs';
+import { migrateFamilies } from './migrate-families';
+import { installFamilyGuards } from './family-guards';
 
 export const DB_PATH = path.join(process.cwd(), 'data', 'giapha.db');
 const SCHEMA_PATH = path.join(__dirname, 'schema.sql');
@@ -222,5 +224,21 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_events_user    ON events(user_id);
   CREATE INDEX IF NOT EXISTS idx_events_created ON events(created_by);
 `);
+
+// Migration: tách thành nhiều gia đình riêng (db/migrate-families.ts). Chạy đúng một lần, khi
+// user_version còn ở bản trước: chép DB ra data/backups/giapha-truoc-nhieu-gia-dinh-<giờ>.db
+// (tên này không thuộc các bản sao hằng ngày của lib/backup nên không bị dọn theo ngày), rồi đổi
+// cấu trúc và gom dữ liệu cũ vào một gia đình trong MỘT transaction có kiểm lại. Không chép được,
+// hoặc kiểm không đạt, thì lỗi ném ra ở đây làm server DỪNG khởi động với DB còn nguyên như cũ —
+// không chạy tiếp trên một DB dở dang. Quay lui sau khi đã migrate: khôi phục bản chép đó theo
+// hướng dẫn trong lib/backup.ts rồi chạy lại bản mã cũ.
+// Hai thư mục phải khớp BACKUP_DIR (lib/backup.ts) và UPLOAD_DIR (middleware/upload.ts); không
+// import từ đó được vì cả hai đều nạp file này.
+migrateFamilies(db, {
+  backupDir: path.join(dataDir, 'backups'),
+  uploadDir: path.join(process.cwd(), 'uploads'),
+});
+// Chỉ mục và trigger chặn ghi sai gia đình: dựng lại ở mỗi lần khởi động cho khớp với mã đang chạy
+installFamilyGuards(db);
 
 export default db;

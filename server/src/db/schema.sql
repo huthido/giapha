@@ -1,3 +1,10 @@
+-- LƯU Ý: file này là cấu trúc TRƯỚC khi tách nhiều gia đình. Mỗi lần khởi động, database.ts chạy
+-- file này, rồi các migration cũ, rồi db/migrate-families.ts (thêm families, family_members,
+-- uploads, cột family_id ở các bảng nội dung, dựng lại family_nodes / relationships /
+-- relationship_requests) và db/family-guards.ts (chỉ mục + trigger). Cấu trúc đang chạy thật là
+-- kết quả của cả chuỗi đó, không phải riêng file này. Thêm bảng / cột mới: viết thành một bước
+-- migration trong database.ts sau bước tách gia đình, đừng sửa các bảng ở đây.
+
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,

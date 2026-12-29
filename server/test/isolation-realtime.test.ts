@@ -143,16 +143,10 @@ describe('socket', () => {
   let outsider: TestSocket;
   let aSide: TestSocket[];
 
-  // Ba sự kiện trạng thái trực tuyến do index.ts phát (file đang bị nhánh sao lưu giữ) và hiện còn
-  // phát cho MỌI socket: chúng có phép thử riêng ở dưới, đang để `todo`. Bỏ ngoại lệ này cùng lúc
-  // với việc bỏ `todo` ở phép thử đó.
-  const PRESENCE_EVENTS = new Set(['user-online', 'user-offline', 'online-users']);
-
   /** Không socket nào của phía A (kể cả người ở cả hai nhà đang mở A) nhận được sự kiện mang dấu của B. */
   const assertANeverSawB = (what: string) => {
     for (const s of [...aSide, outsider]) {
       for (const e of s.events) {
-        if (PRESENCE_EVENTS.has(e.event)) continue;
         // Server báo "cuộc gọi đã hết hạn" cho CHÍNH socket vừa bấm nghe sai: `from` chỉ lặp lại id mà
         // socket đó tự gửi lên, và câu trả lời y hệt khi không có cuộc gọi nào (phép thử cuộc gọi kiểm điều này).
         // Tương tự với 'unavailable': server từ chối cuộc gọi mà socket đó vừa bấm.
@@ -320,18 +314,33 @@ describe('socket', () => {
     assertANeverSawB('thông báo của B');
   });
 
-  // Phát `user-online` / `online-users` nằm trong index.ts (file đang bị nhánh sao lưu giữ) và hiện
-  // phát cho MỌI socket. socket/presence.ts (registerPresence, theo gia đình) đã viết, chưa được gắn.
-  test('trạng thái trực tuyến chỉ lộ trong gia đình đang mở', { todo: 'chờ gắn registerPresence vào index.ts' }, async () => {
-    const late = await open(w.B.other);
-    await settle();
+  test('trạng thái trực tuyến chỉ lộ trong gia đình đang mở', async () => {
+    const aIds = new Set(peopleOf(w.A));
     const bIds = new Set(peopleOf(w.B));
-    for (const s of aSide) {
-      const seen = [...s.received('online-users').flat(2), ...s.received('user-online').flat()] as string[];
-      assert.deepEqual(seen.filter(id => bIds.has(id)), [], 'socket phía A thấy người của B trực tuyến');
+    const bSide = [bMember, bAdmin, bothB];
+    const sawOnline = (s: TestSocket) => [...s.received('online-users').flat(2), ...s.received('user-online').flat()] as string[];
+
+    // Người của B nối vào: thấy người của B (kể cả người ở cả hai nhà đang mở B), không thấy ai của A
+    const lateB = await open(w.B.other);
+    const [inB] = await lateB.waitFor('online-users') as [string[]];
+    for (const id of [w.B.admin.id, w.B.member.id, w.B.other.id, w.bothInB.id]) {
+      assert.ok(inB.includes(id), `người của B không thấy ${id} trực tuyến`);
     }
-    late.close();
+    assert.deepEqual(inB.filter(id => aIds.has(id) || id === w.outsider.id), [], 'người của B thấy người ngoài B trực tuyến');
+
+    // Người của A nối vào: A được báo, B và người chưa có gia đình thì không
+    const lateA = await open(w.A.other);
     await settle();
+    assert.ok(aMember.received('user-online').flat().includes(w.A.other.id), 'gia đình A không được báo người của mình vào');
+    for (const s of [...bSide, outsider]) assert.deepEqual(sawOnline(s).filter(id => aIds.has(id)), [], 'socket ngoài A thấy người của A trực tuyến');
+    for (const s of aSide) assert.deepEqual(sawOnline(s).filter(id => bIds.has(id)), [], 'socket phía A thấy người của B trực tuyến');
+    assert.deepEqual(outsider.received('online-users'), [[[]]], 'người chưa có gia đình phải thấy danh sách trống');
+
+    lateA.close();
+    lateB.close();
+    await settle();
+    assert.ok(aMember.received('user-offline').flat().includes(w.A.other.id), 'gia đình A không được báo người của mình rời');
+    for (const s of [...bSide, outsider]) assert.deepEqual(s.received('user-offline').flat().filter(id => aIds.has(id as string)), []);
     for (const s of aSide) assert.deepEqual(s.received('user-offline').flat().filter(id => bIds.has(id as string)), []);
   });
 
@@ -346,6 +355,9 @@ describe('socket', () => {
     const again = await open(w.bothInA); // token cũ (mở A) vẫn hợp lệ để bắt tay, nhưng không còn là thành viên
     again.socket.emit('join-conversation', a.groupId);
     await settle();
+    assert.deepEqual(again.received('online-users'), [[[]]], 'người đã bị gỡ vẫn thấy ai đang trực tuyến ở gia đình cũ');
+    assert.deepEqual(aMember.received('user-online').flat().filter(id => id === w.bothInA.id).length <= 1, true,
+      'người đã bị gỡ nối lại vẫn được báo là trực tuyến cho gia đình cũ');
     const ack = await send(again, a.groupId, 'vẫn còn đây');
     assert.equal(ack.ok, false);
     const fromAdmin = await send(aAdmin, a.groupId, `Tin sau khi gỡ ${A_MARK}`);

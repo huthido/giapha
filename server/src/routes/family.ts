@@ -1,7 +1,6 @@
 import { Router, Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import bcrypt from 'bcryptjs';
-import type { Server } from 'socket.io';
 import db from '../db/database';
 import { requireFamily, inFamily, FamilyRequest } from '../middleware/auth';
 import { createNotification, NotificationRow } from './notifications';
@@ -9,7 +8,7 @@ import { buildGraph, findPath, composePath } from '../lib/inferRelation';
 import { REVERSE, managedEmail, isManagedEmail, MANAGED_EMAIL_SUFFIX } from '../lib/relations';
 import { addFamilyMember, roleInFamily } from '../lib/families';
 import { memberInFamily, nodeInFamily } from '../lib/scope';
-import { bindIO, emitToFamily, emitToMember } from '../socket/rooms';
+import { emitToFamily, emitToMember } from '../socket/rooms';
 
 /**
  * Cây gia phả của GIA ĐÌNH ĐANG MỞ: node, quan hệ, yêu cầu quan hệ, hồ sơ người thân. Mọi câu
@@ -20,8 +19,6 @@ import { bindIO, emitToFamily, emitToMember } from '../socket/rooms';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-/** index.ts gọi lúc khởi động; máy chủ socket dùng chung nằm ở socket/rooms.ts. */
-export function setFamilyIO(io: Server) { bindIO(io); }
 
 const router = Router();
 
