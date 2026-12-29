@@ -38,6 +38,8 @@ const CLOCK_SKEW_S = 60;
 export interface PendingReauth {
   userId: string;
   provider: OAuthProvider;
+  /** Gia đình mà phiên xin xác thực lại đang mở: token cấp sau khi xác thực xong mở lại đúng gia đình đó. */
+  familyId: string | null;
   expiresAt: number;
 }
 
@@ -47,12 +49,12 @@ export interface PendingReauth {
 const pending = new Map<string, PendingReauth>();
 
 /** Ghi nhận một yêu cầu xác thực lại và trả về mã của nó. Yêu cầu cũ của cùng người bị bỏ. */
-export function startReauth(userId: string, provider: OAuthProvider, now = Date.now()): string {
+export function startReauth(userId: string, provider: OAuthProvider, familyId: string | null, now = Date.now()): string {
   for (const [key, entry] of pending) {
     if (entry.userId === userId || entry.expiresAt <= now) pending.delete(key);
   }
   const nonce = crypto.randomBytes(24).toString('hex'); // chỉ chữ và số: Facebook đòi vậy
-  pending.set(nonce, { userId, provider, expiresAt: now + REAUTH_START_TTL_MS });
+  pending.set(nonce, { userId, provider, familyId, expiresAt: now + REAUTH_START_TTL_MS });
   return nonce;
 }
 

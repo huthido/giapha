@@ -7,7 +7,8 @@ import { Strategy as FacebookStrategy } from 'passport-facebook';
 import { v4 as uuidv4 } from 'uuid';
 import rateLimit from 'express-rate-limit';
 import db from '../db/database';
-import { signJWT, verifyJWT, AuthRequest } from '../middleware/auth';
+import { signJWT, verifyJWT, pinnedFamilyOf, AuthRequest } from '../middleware/auth';
+import { defaultFamilyOf } from '../lib/families';
 import { isManagedEmail } from '../lib/relations';
 import { hasPasswordLogin } from '../lib/passwords';
 import {
@@ -65,7 +66,8 @@ class EmailInUseError extends Error {
   }
 }
 
-function findOrCreate(opts: {
+/** Tìm tài khoản theo mã của nhà cung cấp, chưa có thì tạo. Xuất ra để bộ thử gọi thẳng. */
+export function findOrCreate(opts: {
   provider: 'google' | 'facebook';
   providerId: string;
   email: string | null;
@@ -94,19 +96,16 @@ function findOrCreate(opts: {
     }
   }
 
-  // 3. Create new managed user
-  const id     = uuidv4();
-  const nodeId = uuidv4();
+  // 3. Tạo tài khoản mới. Giống đăng ký bằng email (routes/auth.ts): tài khoản mới CHƯA thuộc
+  // gia đình nào và chưa có vị trí trên cây nào — sau đó họ tạo gia đình hoặc mở link mời. Riêng
+  // tài khoản đầu tiên của một máy chủ còn trống là quản trị máy chủ; điều kiện nằm ngay trong câu
+  // INSERT nên hai lượt đăng ký song song không cùng được quyền này.
+  const id = uuidv4();
   const userEmail = email ?? `${provider}_${providerId}@oauth.internal`;
-  const userCount = (db.prepare('SELECT COUNT(*) as n FROM users').get() as { n: number }).n;
-  const role = userCount === 0 ? 'admin' : 'member';
-
   db.prepare(
-    `INSERT INTO users (id, name, email, password, role, avatar, oauth_avatar, ${idCol})
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(id, name, userEmail, `__oauth_${provider}__`, role, avatar, avatar, providerId);
-  db.prepare('INSERT INTO family_nodes (id, user_id, generation, pos_x, pos_y) VALUES (?, ?, 0, 0, 0)')
-    .run(nodeId, id);
+    `INSERT INTO users (id, name, email, password, role, avatar, oauth_avatar, ${idCol}, is_server_admin)
+     VALUES (?, ?, ?, ?, 'member', ?, ?, ?, CASE WHEN EXISTS (SELECT 1 FROM users) THEN 0 ELSE 1 END)`
+  ).run(id, name, userEmail, `__oauth_${provider}__`, avatar, avatar, providerId);
 
   return db.prepare('SELECT * FROM users WHERE id = ?').get(id);
 }
@@ -252,7 +251,8 @@ passport.deserializeUser((id: string, done) =>
 function oauthSuccess(req: Request, res: Response) {
   const user = req.user as any;
   if (!user) return res.redirect(`${CLIENT_ORIGIN}/login?error=oauth_failed`);
-  const token = signJWT(user.id);
+  // Như đăng nhập bằng mật khẩu: token ghim gia đình mặc định của người này (không có thì thôi)
+  const token = signJWT(user.id, undefined, undefined, defaultFamilyOf(user.id)?.familyId ?? null);
   res.redirect(`${CLIENT_ORIGIN}/auth/callback?token=${encodeURIComponent(token)}`);
 }
 
@@ -355,7 +355,8 @@ function providerCallback(provider: OAuthProvider) {
           return;
         }
         console.log(`[auth] ${user.id} đã xác thực lại với ${PROVIDER_NAME[provider]}`);
-        const token = signJWT(user.id, undefined, Date.now() / 1000);
+        // Mở lại đúng gia đình mà phiên xin xác thực lại đang mở (ghi lúc /reauth/start)
+        const token = signJWT(user.id, undefined, Date.now() / 1000, entry.familyId);
         res.redirect(`${CLIENT_ORIGIN}/auth/callback?token=${encodeURIComponent(token)}&reauth=1`);
       }) as (req: Request, res: Response, next: NextFunction) => void)(req, res, next);
   };
@@ -402,7 +403,7 @@ router.post('/reauth/start', verifyJWT, reauthStartLimiter, (req: AuthRequest, r
     res.status(400).json({ error: `Tài khoản của bạn chưa nối với ${PROVIDER_NAME[provider]}` });
     return;
   }
-  const nonce = startReauth(req.userId as string, provider);
+  const nonce = startReauth(req.userId as string, provider, pinnedFamilyOf(req));
   res.json({ url: `${SERVER_BASE}/api/auth/${provider}/reauth?state=${nonce}` });
 });
 
