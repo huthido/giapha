@@ -44,34 +44,49 @@ export function FamilyTree() {
   // Danh sách nhánh đã tải được chưa. Chưa thì MỌI lần tải cây (lần đầu, "Thử lại", làm mới qua
   // socket) đều tải kèm nhánh, để ô chọn nhánh không nằm trống mãi sau một lần hỏng.
   const branchesLoadedRef = useRef(false);
+  const branchesLoadingRef = useRef(false);
 
   const loadTree = useCallback(async () => {
     if (loadingRef.current) return;
     loadingRef.current = true;
-    const [tree, branchList] = await Promise.allSettled([
-      api.get<{ nodes: FamilyNode[]; edges: Relationship[] }>('/family/tree'),
-      branchesLoadedRef.current ? Promise.resolve(null) : api.get<Branch[]>('/branches'),
-    ]);
-    if (tree.status === 'fulfilled') {
-      setNodes(tree.value.nodes); setEdges(tree.value.edges);
+
+    // Nhánh đi song song nhưng cây KHÔNG chờ nó: /branches chậm hay treo thì cây vẫn hiện và vẫn
+    // nhận các lần làm mới kế tiếp. Gắn sẵn then/catch để lỗi của nó không thành rejection vô chủ.
+    let branchesResult: Promise<{ branches: Branch[] } | { error: Error }> | null = null;
+    if (!branchesLoadedRef.current && !branchesLoadingRef.current) {
+      branchesLoadingRef.current = true;
+      branchesResult = api.get<Branch[]>('/branches')
+        .then(loaded => ({ branches: loaded }), (err: unknown) => ({ error: err as Error }));
+    }
+
+    let treeOk = true;
+    try {
+      const { nodes: ns, edges: es } = await api.get<{ nodes: FamilyNode[]; edges: Relationship[] }>('/family/tree');
+      setNodes(ns); setEdges(es);
       setTreeError('');
       hasTreeRef.current = true;
-    } else {
-      const message = `Không tải được cây gia phả: ${(tree.reason as Error).message}`;
+    } catch (err) {
+      const message = `Không tải được cây gia phả: ${(err as Error).message}`;
       // Chưa có cây nào để hiện: lỗi nằm lại trên trang thay cho câu "Cây gia phả trống".
       // Đang hiện cây cũ: giữ cây, báo bằng toast là dữ liệu chưa được làm mới.
       if (hasTreeRef.current) showToast(message, 'error');
       else setTreeError(message);
-    }
-    if (branchList.status === 'fulfilled') {
-      if (branchList.value) { setBranches(branchList.value); branchesLoadedRef.current = true; }
-    } else if (tree.status === 'fulfilled') {
-      // Cây và nhánh thường hỏng cùng lúc (mất mạng): cây đã báo rồi thì không báo thêm.
-      // Lần tải cây kế tiếp sẽ thử lại nhánh.
-      showToast(`Không tải được danh sách nhánh: ${(branchList.reason as Error).message}`, 'error');
+      treeOk = false;
     }
     loadingRef.current = false;
     setLoading(false);
+
+    if (!branchesResult) return;
+    const result = await branchesResult;
+    branchesLoadingRef.current = false;
+    if ('branches' in result) {
+      setBranches(result.branches);
+      branchesLoadedRef.current = true;
+    } else if (treeOk) {
+      // Cây và nhánh thường hỏng cùng lúc (mất mạng): cây đã báo rồi thì không báo thêm.
+      // Lần tải cây kế tiếp sẽ thử lại nhánh.
+      showToast(`Không tải được danh sách nhánh: ${result.error.message}`, 'error');
+    }
   }, [showToast]);
 
   const loadPendingCount = useCallback(async () => {
@@ -82,9 +97,8 @@ export function FamilyTree() {
   }, []);
 
   useEffect(() => {
-    loadTree();
     // eslint-disable-next-line react-hooks/set-state-in-effect -- tải dữ liệu lần đầu khi mở trang
-    loadPendingCount();
+    loadTree(); loadPendingCount();
   }, [loadTree, loadPendingCount]);
 
   useEffect(() => {

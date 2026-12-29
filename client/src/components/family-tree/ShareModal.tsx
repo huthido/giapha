@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Copy, Check, Link2, Share2, Trash2, RefreshCw, Clock, Eye, Lock, Globe } from 'lucide-react';
 import { Modal } from '../ui/Modal';
 import { api } from '../../lib/api';
@@ -52,11 +52,17 @@ export function ShareModal({ open, onClose, branches }: ShareModalProps) {
   const inputClass = 'w-full px-3 py-2.5 border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-100 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-400 dark:focus:ring-amber-500 placeholder-gray-400 dark:placeholder-gray-500';
   const selectClass = `${inputClass} appearance-none`;
 
+  // Số thứ tự lần tải: lần tải cũ về muộn (kể cả lỗi) không được đè kết quả của lần tải mới hơn
+  const listRequest = useRef(0);
   const loadShares = useCallback(async () => {
+    const request = ++listRequest.current;
     setListLoading(true); setListError('');
     try {
-      setShares(await api.get<ShareRecord[]>('/shares'));
+      const loaded = await api.get<ShareRecord[]>('/shares');
+      if (request !== listRequest.current) return;
+      setShares(loaded);
     } catch (err) {
+      if (request !== listRequest.current) return;
       // Nằm lại trong hộp thoại thay cho câu "chưa có link chia sẻ nào"; nút làm mới bên cạnh để thử lại
       setListError(`Không tải được danh sách link chia sẻ: ${(err as Error).message}`);
     }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, X, Clock, Send } from 'lucide-react';
 import { Modal } from '../ui/Modal';
 import { LoadError } from '../ui/LoadError';
@@ -34,13 +34,22 @@ export function RelationRequestsModal({ open, onClose, onAccepted }: Props) {
   const { showToast } = useToast();
   const { user: me } = useAuth();
 
-  const load = useCallback(() =>
-    api.get<{ received: Request[]; sent: Request[] }>('/family/requests')
-      .then(d => { setReceived(d.received); setSent(d.sent); setLoadError(''); })
+  // Số thứ tự lần tải: lần tải cũ về muộn (kể cả lỗi) không được đè kết quả của lần tải mới hơn
+  const loadRequest = useRef(0);
+  const load = useCallback(() => {
+    const request = ++loadRequest.current;
+    return api.get<{ received: Request[]; sent: Request[] }>('/family/requests')
+      .then(d => {
+        if (request !== loadRequest.current) return;
+        setReceived(d.received); setSent(d.sent); setLoadError('');
+      })
       // Lỗi nằm lại trong hộp thoại thay cho câu "không có yêu cầu nào": bỏ sót một yêu cầu
       // đang chờ vì tưởng không có thì người gửi chờ mãi
-      .catch((err: unknown) => setLoadError(`Không tải được yêu cầu quan hệ: ${(err as Error).message}`)),
-  []);
+      .catch((err: unknown) => {
+        if (request !== loadRequest.current) return;
+        setLoadError(`Không tải được yêu cầu quan hệ: ${(err as Error).message}`);
+      });
+  }, []);
 
   useEffect(() => { if (open) load(); }, [open, load]);
 

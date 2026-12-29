@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Copy, Check, Link2, UserPlus, Trash2, RefreshCw, Clock, UserCheck, Ban } from 'lucide-react';
 import { Modal } from '../ui/Modal';
 import { api } from '../../lib/api';
@@ -66,12 +66,17 @@ export function InviteModal({ open, onClose }: InviteModalProps) {
   const inputClass = 'w-full px-3 py-2.5 border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-100 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-400 dark:focus:ring-amber-500 placeholder-gray-400 dark:placeholder-gray-500';
   const selectClass = `${inputClass} appearance-none`;
 
+  // Số thứ tự lần tải: lần tải cũ về muộn (kể cả lỗi) không được đè kết quả của lần tải mới hơn
+  const listRequest = useRef(0);
   const loadInvites = useCallback(async () => {
+    const request = ++listRequest.current;
     setListLoading(true); setListError('');
     try {
       const data = await api.get<Invite[]>('/invites');
+      if (request !== listRequest.current) return;
       setInvites(data);
     } catch (err) {
+      if (request !== listRequest.current) return;
       // Nằm lại trong hộp thoại thay cho câu "chưa có lời mời nào"; nút làm mới bên cạnh để thử lại
       setListError(`Không tải được danh sách lời mời: ${(err as Error).message}`);
     }

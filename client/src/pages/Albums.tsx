@@ -37,13 +37,23 @@ export function Albums() {
   const { showToast } = useToast();
 
   useEffect(() => {
+    // Bấm "Thử lại" hoặc tạo album khi lần tải trước chưa về: bỏ kết quả của lần trước, kể cả lỗi,
+    // để nó không đè lên danh sách của lần tải sau
+    let cancelled = false;
     api.get<Album[]>('/albums')
-      .then(loaded => { albumsFailedRef.current = false; setAlbums(loaded); })
+      .then(loaded => {
+        if (cancelled) return;
+        albumsFailedRef.current = false;
+        setAlbums(loaded);
+        setAlbumsError('');
+      })
       .catch((err: unknown) => {
+        if (cancelled) return;
         albumsFailedRef.current = true;
         setAlbumsError(`Không tải được album: ${(err as Error).message}`);
       })
-      .finally(() => setLoading(false));
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
   }, [reloadKey]);
 
   const retryAlbums = () => { setLoading(true); setAlbumsError(''); setReloadKey(k => k + 1); };
