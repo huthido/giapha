@@ -105,7 +105,8 @@ export function Join() {
    * token MỚI của gia đình đó; không dùng nó thì phiên vẫn mở gia đình cũ (hoặc không gia đình nào).
    * Trả về null khi chưa nhận được: người dùng ở lại trang này (lúc đó đã đăng nhập nên thấy nút
    * "Chấp nhận lời mời" để thử lại); lời mời bị server từ chối dứt khoát thì tải lại lời mời để
-   * trang nói đúng lý do thay vì để họ bấm mãi.
+   * trang nói đúng lý do thay vì để họ bấm mãi. Thử lại là an toàn kể cả khi lần trước server đã
+   * nhận mà phản hồi không về tới đây: server trả lại token của gia đình đó cho chính người đã nhận.
    */
   const joinFamily = async (): Promise<FamilySession | null> => {
     clearPendingInvite();
@@ -116,7 +117,11 @@ export function Join() {
       console.error('[join] Chưa nhận được lời mời', err);
       const timedOut = err instanceof DOMException && err.name === 'AbortError';
       const reason = timedOut ? 'Máy chủ phản hồi quá chậm' : err instanceof Error && err.message ? err.message : 'Đã xảy ra lỗi';
-      showToast(`Chưa nhận được lời mời: ${reason}`, 'error');
+      // Chỉ câu trả lời của server (ApiError) mới chắc là CHƯA nhận; mất mạng / quá giờ / phản hồi
+      // không đọc được thì không biết server đã nhận hay chưa.
+      showToast(err instanceof ApiError
+        ? `Chưa nhận được lời mời: ${reason}`
+        : `Chưa rõ lời mời đã được nhận hay chưa (${reason}). Hãy bấm "Chấp nhận lời mời" để thử lại.`, 'error');
       if (err instanceof ApiError && (err.status === 404 || err.status === 410)) retryPreview();
       return null;
     } finally {
@@ -126,19 +131,26 @@ export function Join() {
 
   /** Vừa đăng ký / đăng nhập ở trang này: chưa có dữ liệu của gia đình nào trong bộ nhớ, vào thẳng. */
   const acceptInvite = async (authToken: string, userObj: User) => {
-    login(authToken, userObj);
-    const joined = await joinFamily();
-    if (!joined) return;
-    login(joined.token, {
-      ...userObj,
-      role: joined.role,
-      family_id: joined.family_id,
-      family_name: joined.family_name,
-      families: joined.families,
-      is_server_admin: joined.is_server_admin,
-    });
-    showToast(joined.family_name ? `Bạn đã vào ${joined.family_name}` : `Đã kết nối với ${preview?.inviter_name}!`, 'success');
-    navigate('/', { replace: true });
+    // login() làm trang đổi ngay sang nhánh "đã đăng nhập" có nút "Chấp nhận lời mời": khoá nút đó
+    // trong lúc yêu cầu nhận đang chạy, kẻo bấm thêm lần nữa.
+    setAccepting(true);
+    try {
+      login(authToken, userObj);
+      const joined = await joinFamily();
+      if (!joined) return;
+      login(joined.token, {
+        ...userObj,
+        role: joined.role,
+        family_id: joined.family_id,
+        family_name: joined.family_name,
+        families: joined.families,
+        is_server_admin: joined.is_server_admin,
+      });
+      showToast(joined.family_name ? `Bạn đã vào ${joined.family_name}` : `Đã kết nối với ${preview?.inviter_name}!`, 'success');
+      navigate('/', { replace: true });
+    } finally {
+      setAccepting(false);
+    }
   };
 
   const handleAcceptAsLoggedIn = async () => {
