@@ -3,7 +3,7 @@ import { v4 as uuidv4 } from 'uuid';
 import db from '../db/database';
 import { verifyJWT, requireFamily, inFamily, reissueForFamily, AuthRequest } from '../middleware/auth';
 import { REVERSE } from '../lib/relations';
-import { addFamilyMember, rememberFamily, sessionFamilyFields } from '../lib/families';
+import { addFamilyMember, isFamilyMember, rememberFamily, sessionFamilyFields } from '../lib/families';
 
 const router = Router();
 
@@ -116,6 +116,15 @@ router.post('/accept/:token', verifyJWT, (req: AuthRequest, res: Response): void
 
   // Kiểm và ghi trong MỘT transaction: hai người cùng bấm một link thì chỉ một người vào được
   const outcome = db.transaction((): { invite: InviteRow } | { status: number; error: string } => {
+    // Gọi lại sau khi CHÍNH người này đã nhận lời mời (phản hồi lần trước không về tới client:
+    // mạng rớt, quá giờ): không báo "đã được sử dụng" mà trả lại token của gia đình đó, để họ
+    // không bị kẹt ở ngoài một gia đình mình đã vào. Chỉ khi họ vẫn còn là thành viên — người đã
+    // bị gỡ không quay lại được bằng link cũ. Không ghi gì thêm.
+    const mine = db.prepare(
+      `SELECT * FROM invite_tokens WHERE token = ? AND status = 'used' AND used_by = ?`
+    ).get(token, userId) as InviteRow | undefined;
+    if (mine && isFamilyMember(mine.family_id, userId)) return { invite: mine };
+
     const found = usableInvite(token);
     if ('error' in found) return found;
     const { invite } = found;

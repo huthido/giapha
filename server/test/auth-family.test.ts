@@ -284,6 +284,36 @@ describe('lời mời đưa người vào gia đình', () => {
     assert.equal((await call(server, 'GET', `/api/invites/preview/${inv.token}`)).status, 410);
   });
 
+  test('người đã nhận gọi lại (phản hồi lần trước bị mất) được trả token của gia đình đó; người khác và người đã bị gỡ thì không', async () => {
+    const khach = await register(server, 'Khách Mạng Chập Chờn');
+    const inv = await invite(an);
+    const first = await call(server, 'POST', `/api/invites/accept/${inv.token}`, { as: khach });
+    assert.equal(first.status, 200, first.text);
+    const snapshot = () => JSON.stringify([
+      count('SELECT COUNT(*) AS n FROM family_members WHERE family_id = ?', famA.id),
+      count('SELECT COUNT(*) AS n FROM family_nodes WHERE family_id = ?', famA.id),
+      count('SELECT COUNT(*) AS n FROM relationships WHERE family_id = ?', famA.id),
+    ]);
+    const before = snapshot();
+
+    const again = await call(server, 'POST', `/api/invites/accept/${inv.token}`, { as: khach });
+    assert.equal(again.status, 200, again.text);
+    assert.equal(again.body.family_id, famA.id);
+    assert.equal(snapshot(), before, 'gọi lại không được ghi thêm gì');
+    const me = await call(server, 'GET', '/api/auth/me', { as: { ...khach, token: again.body.token } });
+    assert.equal(me.body.family_id, famA.id);
+
+    // người khác cầm cùng link: vẫn bị từ chối
+    const la = await register(server, 'Người Nhặt Được Link');
+    assert.equal((await call(server, 'POST', `/api/invites/accept/${inv.token}`, { as: la })).status, 410);
+    assert.equal(count('SELECT COUNT(*) AS n FROM family_members WHERE user_id = ?', la.id), 0);
+
+    // đã bị gỡ khỏi gia đình: link cũ không đưa trở lại
+    assert.equal((await call(server, 'DELETE', `/api/users/${khach.id}/membership`, { as: an })).status, 200);
+    assert.equal((await call(server, 'POST', `/api/invites/accept/${inv.token}`, { as: khach })).status, 410);
+    assert.equal(count('SELECT COUNT(*) AS n FROM family_members WHERE family_id = ? AND user_id = ?', famA.id, khach.id), 0);
+  });
+
   test('không tự nhận lời mời của mình; lời mời đã thu hồi không dùng được', async () => {
     const inv = await invite(an);
     assert.equal((await call(server, 'POST', `/api/invites/accept/${inv.token}`, { as: an })).status, 400);

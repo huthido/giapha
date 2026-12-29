@@ -163,7 +163,7 @@ export async function startServer(
         env: testEnv(port),
         stdio: ['ignore', 'pipe', 'pipe'],
       });
-      child = proc; // gán ngay: khởi động hỏng thì khối catch bên dưới vẫn dừng được nó
+      child = proc; // gán ngay: khởi động hỏng thì nơi gọi (khối catch bên dưới, restart) vẫn dừng được nó
       proc.stdout?.on('data', (d: Buffer) => chunks.push(d.toString()));
       proc.stderr?.on('data', (d: Buffer) => chunks.push(d.toString()));
       await waitUntilHealthy(url, proc, output);
@@ -175,13 +175,26 @@ export async function startServer(
     /** Server tự thoát giữa phép thử (ngoại lệ không ai bắt làm sập tiến trình) thì không để lại
      *  dòng log nào có tiền tố nhận ra được, chỉ có mã thoát: phải ghi lại TRƯỚC khi dừng nó. */
     let diedOnItsOwn: string | null = null;
+    /** Tiến trình trong `running` đã bị chính bộ thử dừng (restart hỏng): không phải "tự thoát". */
+    let stoppedByHarness = false;
     const noteIfDead = () => {
-      if (hasExited(running)) diedOnItsOwn ??= `server đã tự thoát (mã ${running.exitCode}, tín hiệu ${running.signalCode})`;
+      if (!stoppedByHarness && hasExited(running)) diedOnItsOwn ??= `server đã tự thoát (mã ${running.exitCode}, tín hiệu ${running.signalCode})`;
     };
     const restart = async (): Promise<void> => {
-      noteIfDead();
+      noteIfDead(); // chỉ tính lần tự thoát TRƯỚC khi chính bộ thử dừng nó ở dòng dưới
       await terminate(running);
-      running = await launch();
+      try {
+        running = await launch();
+      } catch (err) {
+        // Server mới không lên: dừng nó, và để `running` trỏ vào nó (đã chết do bộ thử dừng) thay
+        // vì tiến trình cũ, kẻo stop() bỏ sót tiến trình mới hoặc báo nhầm "server đã tự thoát".
+        if (child) {
+          await terminate(child);
+          running = child;
+        }
+        stoppedByHarness = true;
+        throw err;
+      }
     };
     const stop = async (options: { allowServerErrors?: boolean } = {}): Promise<void> => {
       noteIfDead();
