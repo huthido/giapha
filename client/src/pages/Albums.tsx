@@ -17,6 +17,9 @@ export function Albums() {
   const [loading, setLoading] = useState(true);
   const [albumsError, setAlbumsError] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
+  // Bản sao của trạng thái lỗi để đọc SAU khi chờ: lúc tạo mới xong, biến state trong hàm đang
+  // chạy vẫn là giá trị từ lúc bấm, còn danh sách có thể vừa tải hỏng trong lúc đó
+  const albumsFailedRef = useRef(false);
   const [selectedAlbum, setSelectedAlbum] = useState<Album | null>(null);
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [photosLoading, setPhotosLoading] = useState(false);
@@ -34,8 +37,12 @@ export function Albums() {
   const { showToast } = useToast();
 
   useEffect(() => {
-    api.get<Album[]>('/albums').then(setAlbums)
-      .catch((err: unknown) => setAlbumsError(`Không tải được album: ${(err as Error).message}`))
+    api.get<Album[]>('/albums')
+      .then(loaded => { albumsFailedRef.current = false; setAlbums(loaded); })
+      .catch((err: unknown) => {
+        albumsFailedRef.current = true;
+        setAlbumsError(`Không tải được album: ${(err as Error).message}`);
+      })
       .finally(() => setLoading(false));
   }, [reloadKey]);
 
@@ -63,7 +70,7 @@ export function Albums() {
     try {
       const album = await api.post<Album>('/albums', { title: newTitle, description: newDesc, type: newType });
       // Danh sách chưa tải được: tải lại cả danh sách (đã gồm album mới) thay vì chèn riêng nó
-      if (albumsError) retryAlbums();
+      if (albumsFailedRef.current) retryAlbums();
       else setAlbums(prev => [album, ...prev]);
       setShowCreate(false);
       setNewTitle(''); setNewDesc('');

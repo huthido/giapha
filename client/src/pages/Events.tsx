@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Plus, Trash2, CalendarDays, Users, User } from 'lucide-react';
 import { AppLayout } from '../components/layout/AppLayout';
 import { Modal } from '../components/ui/Modal';
@@ -75,6 +75,9 @@ export function Events() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
+  // Bản sao của trạng thái lỗi để đọc SAU khi chờ: lúc tạo mới xong, biến state trong hàm đang
+  // chạy vẫn là giá trị từ lúc bấm, còn danh sách có thể vừa tải hỏng trong lúc đó
+  const loadFailedRef = useRef(false);
   const [tab, setTab] = useState<Tab>('upcoming');
   const [showCreate, setShowCreate] = useState(false);
   const [members, setMembers] = useState<UserType[]>([]);
@@ -92,12 +95,13 @@ export function Events() {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- hiện trạng thái đang tải khi đổi tab
     setLoading(true); setLoadError('');
     api.get<FamilyEvent[]>(`/events${tab === 'upcoming' ? '?upcoming=true' : ''}`)
-      .then(data => { if (!cancelled) setEvents(data); })
+      .then(data => { if (!cancelled) { loadFailedRef.current = false; setEvents(data); } })
       .catch((err: unknown) => {
         if (cancelled) return;
         // Bỏ danh sách của tab trước, nếu không nó vẫn nằm dưới tab vừa chọn. Lỗi nằm lại trên
         // trang thay cho câu "không có sự kiện": bỏ lỡ một ngày giỗ vì tưởng không có là chuyện lớn.
         setEvents([]);
+        loadFailedRef.current = true;
         setLoadError(`Không tải được sự kiện: ${(err as Error).message}`);
       })
       .finally(() => { if (!cancelled) setLoading(false); });
@@ -119,7 +123,7 @@ export function Events() {
       const ev = await api.post<FamilyEvent>('/events', payload);
       setShowCreate(false);
       setForm({ title: '', date: '', end_date: '', description: '', type: 'family', user_id: '' });
-      if (loadError) {
+      if (loadFailedRef.current) {
         // Danh sách chưa tải được: tải lại cả danh sách (đã gồm sự kiện mới) thay vì chèn riêng nó
         setReloadKey(k => k + 1);
       } else if (tab === 'upcoming' && ev.date >= new Date().toISOString().slice(0, 10)) {

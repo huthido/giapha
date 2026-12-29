@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { AppLayout } from '../components/layout/AppLayout';
 import { CreatePost } from '../components/feed/CreatePost';
@@ -18,6 +18,9 @@ export function Feed() {
   const { user } = useAuth();
   const [loadError, setLoadError] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
+  // Bản sao của trạng thái lỗi để đọc SAU khi chờ: lúc tạo mới xong, biến state trong hàm đang
+  // chạy vẫn là giá trị từ lúc bấm, còn danh sách có thể vừa tải hỏng trong lúc đó
+  const loadFailedRef = useRef(false);
   const myId = user?.id;
 
   useEffect(() => {
@@ -27,11 +30,14 @@ export function Feed() {
       api.get<User[]>('/users'),
     ]).then(([ps, ms]) => {
       if (cancelled) return;
+      loadFailedRef.current = false;
       setPosts(ps);
       setMembers(ms.filter(m => m.id !== myId).slice(0, 8));
     }).catch((err: unknown) => {
       // Lỗi nằm lại trên trang thay cho câu "chưa có bài viết": chưa tải được không phải là không có
-      if (!cancelled) setLoadError(`Không tải được bảng tin: ${(err as Error).message}`);
+      if (cancelled) return;
+      loadFailedRef.current = true;
+      setLoadError(`Không tải được bảng tin: ${(err as Error).message}`);
     }).finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [myId, reloadKey]);
@@ -60,7 +66,7 @@ export function Feed() {
         <div className="mb-4">
           {/* Đang hiện lỗi tải mà đăng được bài: tải lại cả bảng tin. Chỉ chèn bài mới thì nó bị
               khung lỗi che, còn xoá lỗi thì bảng tin chỉ có đúng một bài trông như đầy đủ. */}
-          <CreatePost onPost={p => { if (loadError) retry(); else setPosts(prev => [p, ...prev]); }} />
+          <CreatePost onPost={p => { if (loadFailedRef.current) retry(); else setPosts(prev => [p, ...prev]); }} />
         </div>
 
         {loading ? (

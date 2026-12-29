@@ -41,40 +41,38 @@ export function FamilyTree() {
   const [treeError, setTreeError] = useState('');
   // Đã từng tải được cây: lần tải lại hỏng thì cây cũ vẫn hiện, chỉ cần báo bằng toast
   const hasTreeRef = useRef(false);
+  // Danh sách nhánh đã tải được chưa. Chưa thì MỌI lần tải cây (lần đầu, "Thử lại", làm mới qua
+  // socket) đều tải kèm nhánh, để ô chọn nhánh không nằm trống mãi sau một lần hỏng.
+  const branchesLoadedRef = useRef(false);
 
-  /** Trả về false khi tải hỏng (đã tự báo lỗi), để nơi gọi khỏi báo thêm lần nữa. */
-  const loadTree = useCallback(async (): Promise<boolean> => {
-    if (loadingRef.current) return true;
+  const loadTree = useCallback(async () => {
+    if (loadingRef.current) return;
     loadingRef.current = true;
-    let ok = true;
-    try {
-      const { nodes: ns, edges: es } = await api.get<{ nodes: FamilyNode[]; edges: Relationship[] }>('/family/tree');
-      setNodes(ns); setEdges(es);
+    const [tree, branchList] = await Promise.allSettled([
+      api.get<{ nodes: FamilyNode[]; edges: Relationship[] }>('/family/tree'),
+      branchesLoadedRef.current ? Promise.resolve(null) : api.get<Branch[]>('/branches'),
+    ]);
+    if (tree.status === 'fulfilled') {
+      setNodes(tree.value.nodes); setEdges(tree.value.edges);
       setTreeError('');
       hasTreeRef.current = true;
-    } catch (err) {
-      const message = `Không tải được cây gia phả: ${(err as Error).message}`;
+    } else {
+      const message = `Không tải được cây gia phả: ${(tree.reason as Error).message}`;
       // Chưa có cây nào để hiện: lỗi nằm lại trên trang thay cho câu "Cây gia phả trống".
       // Đang hiện cây cũ: giữ cây, báo bằng toast là dữ liệu chưa được làm mới.
       if (hasTreeRef.current) showToast(message, 'error');
       else setTreeError(message);
-      ok = false;
+    }
+    if (branchList.status === 'fulfilled') {
+      if (branchList.value) { setBranches(branchList.value); branchesLoadedRef.current = true; }
+    } else if (tree.status === 'fulfilled') {
+      // Cây và nhánh thường hỏng cùng lúc (mất mạng): cây đã báo rồi thì không báo thêm.
+      // Lần tải cây kế tiếp sẽ thử lại nhánh.
+      showToast(`Không tải được danh sách nhánh: ${(branchList.reason as Error).message}`, 'error');
     }
     loadingRef.current = false;
     setLoading(false);
-    return ok;
   }, [showToast]);
-
-  /** Lần tải đầu và nút "Thử lại": cây và danh sách nhánh đi cùng nhau. */
-  const loadTreeAndBranches = useCallback(() => {
-    const treeLoaded = loadTree();
-    api.get<Branch[]>('/branches').then(setBranches)
-      .catch(async (err: unknown) => {
-        // Cây và nhánh thường hỏng cùng lúc (mất mạng): cây đã báo rồi thì không báo thêm.
-        // "Thử lại" của cây gọi lại hàm này nên nhánh cũng được tải lại.
-        if (await treeLoaded) showToast(`Không tải được danh sách nhánh: ${(err as Error).message}`, 'error');
-      });
-  }, [loadTree, showToast]);
 
   const loadPendingCount = useCallback(async () => {
     try {
@@ -84,10 +82,10 @@ export function FamilyTree() {
   }, []);
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    loadTreeAndBranches();
+    loadTree();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- tải dữ liệu lần đầu khi mở trang
     loadPendingCount();
-  }, [loadTreeAndBranches, loadPendingCount]);
+  }, [loadTree, loadPendingCount]);
 
   useEffect(() => {
     if (!socket) return;
@@ -280,7 +278,7 @@ export function FamilyTree() {
             </div>
           ) : treeError && nodes.length === 0 ? (
             <div className="flex items-center justify-center h-full">
-              <LoadError message={treeError} onRetry={() => { setTreeError(''); setLoading(true); loadTreeAndBranches(); }} />
+              <LoadError message={treeError} onRetry={() => { setTreeError(''); setLoading(true); loadTree(); }} />
             </div>
           ) : visibleNodes.length === 0 && nodes.length === 0 ? (
             <div className="flex items-center justify-center h-full">
