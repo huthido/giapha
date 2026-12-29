@@ -8,7 +8,7 @@ import {
 } from '../middleware/auth';
 import { asyncHandler } from '../lib/safe';
 import { isManagedEmail } from '../lib/relations';
-import { hasPasswordLogin, passwordLimiter, confirmOwnIdentity } from '../lib/passwords';
+import { hasPasswordLogin, newPasswordError, passwordLimiter, confirmOwnIdentity } from '../lib/passwords';
 import { defaultFamilyOf, isFamilyMember, rememberFamily, roleInFamily, sessionFamilyFields } from '../lib/families';
 import { soleFamilyAccount } from '../lib/scope';
 import { disconnectAccount } from '../socket/rooms';
@@ -32,16 +32,6 @@ const authLimiter = rateLimit({
 });
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-/** bcrypt cắt bỏ phần sau byte thứ 72; chặn trước để mật khẩu không bị rút ngắn âm thầm. */
-const MAX_PASSWORD_BYTES = 72;
-
-/** Lỗi của mật khẩu mới, hoặc null nếu dùng được. Chung cho đổi và đặt lại mật khẩu. */
-function newPasswordError(value: unknown): string | null {
-  if (typeof value !== 'string' || value.length < 8) return 'Mật khẩu mới phải có ít nhất 8 ký tự';
-  if (Buffer.byteLength(value, 'utf8') > MAX_PASSWORD_BYTES) return 'Mật khẩu mới quá dài';
-  return null;
-}
 
 /** Hai cờ client cần để hiện mục "Đổi mật khẩu" và lời nhắc đổi mật khẩu do người khác đặt. */
 function passwordFlags(row: { password: unknown; password_set_by_other: unknown }) {
@@ -117,7 +107,7 @@ router.post('/login', authLimiter, asyncHandler(async (req: Request, res: Respon
   const familyId = defaultFamilyOf(user.id)?.familyId ?? null;
   const token = signJWT(user.id, user.token_version, undefined, familyId);
   const {
-    password: _pw, token_version: _tv, password_set_by_other: _ps, role: _legacyRole,
+    password: _pw, token_version: _tv, password_set_by_other: _ps, password_known_by_other: _pk, role: _legacyRole,
     is_server_admin: _sa, last_family_id: _lf, ...safeUser
   } = user;
   res.json({ token, user: { ...safeUser, ...passwordFlags(user), ...sessionFamilyFields(user.id, familyId) } });
@@ -276,7 +266,9 @@ router.post('/reset-password', requireFamilyAdmin, passwordLimiter, inFamily(asy
     if (!soleFamilyAccount(req.familyId, user_id)) return { status: 409, body: reachesOtherFamily };
     if (isServerAdmin(user_id)) return { status: 409, body: serverAdminRefusal };
     const result = db.prepare(
-      `UPDATE users SET password = ?, token_version = token_version + 1, password_set_by_other = 1 WHERE id = ?`
+      `UPDATE users SET password = ?, token_version = token_version + 1,
+              password_set_by_other = 1, password_known_by_other = 1
+       WHERE id = ?`
     ).run(hashed, target.id);
     // vừa bị xoá trong lúc băm mật khẩu
     return result.changes === 0 ? { status: 404, body: notFound } : null;

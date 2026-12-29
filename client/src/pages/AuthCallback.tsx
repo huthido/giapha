@@ -6,6 +6,8 @@ import type { FamilySession } from '../contexts/AuthContext';
 import { useToast } from '../components/ui/Toast';
 import { takePendingInvite } from '../lib/pendingInvite';
 import { reauthErrorMessage, takeReauthReturn } from '../lib/reauth';
+import { needsOwnPassword } from '../lib/ownPassword';
+import type { OwnPasswordState } from '../lib/ownPassword';
 import type { User } from '../types';
 
 /** Câu lý do để ghép vào thông báo; yêu cầu bị huỷ vì quá giờ thì nói rõ là máy chủ chậm. */
@@ -125,6 +127,13 @@ export function AuthCallback() {
         showToast(joined.family_name ? `Bạn đã vào ${joined.family_name}` : 'Đã kết nối theo lời mời', 'success');
         navigate('/', { replace: true });
       } catch (err) {
+        // Tài khoản phải đặt mật khẩu mới trước khi vào gia đình khác: không phải lỗi, trang lời
+        // mời mở sẵn ô đặt mật khẩu và tự giải thích (xem lib/ownPassword)
+        if (needsOwnPassword(err)) {
+          const state: OwnPasswordState = { ownPasswordRequired: true };
+          navigate(invitePage, { replace: true, state });
+          return;
+        }
         console.error('[auth] Đã đăng nhập nhưng chưa nhận được lời mời', err);
         showToast(`Đã đăng nhập, nhưng chưa nhận được lời mời: ${reasonOf(err)}`, 'error');
         // Về lại trang lời mời: còn hiệu lực thì bấm nhận lại được, hết thì trang đó nói rõ lý do

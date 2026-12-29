@@ -800,9 +800,13 @@ const createRelative = db.transaction((p: {
   relationType: string; reverseType: string;
 }): void => {
   db.prepare(`
-    INSERT INTO users (id, name, email, password, role, date_of_birth, gender, managed_by, password_set_by_other)
-    VALUES (?, ?, ?, ?, 'member', ?, ?, ?, ?)
-  `).run(p.id, p.name, p.email, p.passwordHash, p.dateOfBirth, p.gender, p.creatorId, p.passwordSetByOther);
+    INSERT INTO users (id, name, email, password, role, date_of_birth, gender, managed_by,
+                       password_set_by_other, password_known_by_other)
+    VALUES (?, ?, ?, ?, 'member', ?, ?, ?, ?, ?)
+  `).run(
+    p.id, p.name, p.email, p.passwordHash, p.dateOfBirth, p.gender, p.creatorId,
+    p.passwordSetByOther, p.passwordSetByOther,
+  );
   addFamilyMember(p.familyId, p.id);
   db.prepare('UPDATE users SET last_family_id = ? WHERE id = ?').run(p.familyId, p.id);
   insertRelationPair(p.familyId, p.creatorId, p.id, p.relationType, p.reverseType);
@@ -915,7 +919,7 @@ router.put('/relatives/:userId/credentials', requireFamily, inFamily(async (req,
     const role = roleInFamily(req.familyId, req.userId);
     if (!role || !current || (current.managed_by !== req.userId && role !== 'admin')) return 'forbidden';
     return db.prepare(
-      `UPDATE users SET email = ?, password = ?, password_set_by_other = 1
+      `UPDATE users SET email = ?, password = ?, password_set_by_other = 1, password_known_by_other = 1
        WHERE id = ? AND email LIKE '%' || ?
          AND EXISTS (SELECT 1 FROM family_members m WHERE m.family_id = ? AND m.user_id = users.id)`
     ).run(email, hashed, target.id, MANAGED_EMAIL_SUFFIX, req.familyId).changes;

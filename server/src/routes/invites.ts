@@ -1,9 +1,14 @@
 import { Router, Request, Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import db from '../db/database';
-import { verifyJWT, requireFamily, inFamily, reissueForFamily, AuthRequest } from '../middleware/auth';
+import {
+  verifyJWT, requireFamily, inFamily, reissueForFamily, sessionStillValid, SESSION_EXPIRED, AuthRequest,
+} from '../middleware/auth';
 import { REVERSE } from '../lib/relations';
 import { addFamilyMember, isFamilyMember, rememberFamily, sessionFamilyFields } from '../lib/families';
+import { asyncHandler } from '../lib/safe';
+import { ownPasswordLimiter, prepareOwnPassword, takeOwnPassword } from '../lib/passwords';
+import { disconnectAccount } from '../socket/rooms';
 
 const router = Router();
 
@@ -31,6 +36,11 @@ function usableInvite(token: string): { invite: InviteRow } | { status: number; 
   ).get(invite.family_id, invite.created_by);
   if (!creatorStillMember) return { status: 410, error: 'Lời mời không còn hiệu lực' };
   return { invite };
+}
+
+/** Ném trong transaction nhận lời mời để hoàn lại mọi thứ đã ghi rồi trả lời từ chối này. */
+class RolledBack {
+  constructor(readonly refusal: { status: number; error: string }) {}
 }
 
 // POST /api/invites — tạo link mời vào gia đình đang mở
@@ -110,12 +120,30 @@ router.get('/preview/:token', (req: Request, res: Response): void => {
 
 // POST /api/invites/accept/:token — nhận lời mời: vào gia đình của người mời. Chỉ cần đăng nhập,
 // không cần đang ở gia đình nào (tài khoản mới chưa có gia đình vào bằng đường này).
-router.post('/accept/:token', verifyJWT, (req: AuthRequest, res: Response): void => {
+// Tài khoản có mật khẩu từng do người khác đặt hộ phải gửi kèm `current_password` + `new_password`
+// (409 `own_password_required` nếu thiếu): mật khẩu đó không được theo sang gia đình này, xem
+// lib/passwords.ts. Khi ấy token cũ hết hiệu lực, client dùng token trả về.
+router.post('/accept/:token', verifyJWT, ownPasswordLimiter, asyncHandler(async (req: AuthRequest, res: Response): Promise<void> => {
   const userId = req.userId as string;
   const token = String(req.params.token);
 
+  // ownPasswordLimiter chỉ đếm lần nhập sai mật khẩu hiện tại; lời mời hỏng, mật khẩu mới quá
+  // ngắn… không phải một lần đoán mật khẩu.
+  res.locals.notAPasswordGuess = true;
+  const ownPassword = await prepareOwnPassword(userId, req.body);
+  if (ownPassword && 'error' in ownPassword) {
+    if (ownPassword.wrongCurrent) res.locals.notAPasswordGuess = false;
+    res.status(400).json({ error: ownPassword.error });
+    return;
+  }
+
+  type Accepted = { invite: InviteRow; passwordChanged: boolean };
+  type Refusal = { status: number; error: string; code?: string };
   // Kiểm và ghi trong MỘT transaction: hai người cùng bấm một link thì chỉ một người vào được
-  const outcome = db.transaction((): { invite: InviteRow } | { status: number; error: string } => {
+  const accept = db.transaction((): Accepted | Refusal => {
+    // Trong lúc chờ so / băm mật khẩu ở trên, phiên này có thể đã bị thu hồi (mật khẩu vừa được
+    // thay ở một yêu cầu khác): không kiểm lại thì token cấp ở cuối hồi sinh phiên đó.
+    if (!sessionStillValid(req)) return { status: 401, ...SESSION_EXPIRED };
     // Gọi lại sau khi CHÍNH người này đã nhận lời mời (phản hồi lần trước không về tới client:
     // mạng rớt, quá giờ): không báo "đã được sử dụng" mà trả lại token của gia đình đó, để họ
     // không bị kẹt ở ngoài một gia đình mình đã vào. Chỉ khi họ vẫn còn là thành viên — người đã
@@ -123,17 +151,22 @@ router.post('/accept/:token', verifyJWT, (req: AuthRequest, res: Response): void
     const mine = db.prepare(
       `SELECT * FROM invite_tokens WHERE token = ? AND status = 'used' AND used_by = ?`
     ).get(token, userId) as InviteRow | undefined;
-    if (mine && isFamilyMember(mine.family_id, userId)) return { invite: mine };
+    if (mine && isFamilyMember(mine.family_id, userId)) return { invite: mine, passwordChanged: false };
 
     const found = usableInvite(token);
     if ('error' in found) return found;
     const { invite } = found;
     if (invite.created_by === userId) return { status: 400, error: 'Không thể tự chấp nhận lời mời của mình' };
 
+    // Sau mọi kiểm tra về lời mời (link hỏng thì không hỏi mật khẩu) và trước lệnh ghi đầu tiên
+    const own = takeOwnPassword(userId, ownPassword);
+    if ('refused' in own) return { status: own.refused.status, ...own.refused.body };
+
     const claimed = db.prepare(
       `UPDATE invite_tokens SET status = 'used', used_by = ?, used_at = datetime('now') WHERE id = ? AND status = 'pending'`
     ).run(userId, invite.id);
-    if (claimed.changes !== 1) return { status: 410, error: 'Lời mời đã được sử dụng' };
+    // Từ chối SAU khi mật khẩu có thể đã được thay: ném để transaction hoàn lại cả lệnh đó
+    if (claimed.changes !== 1) throw new RolledBack({ status: 410, error: 'Lời mời đã được sử dụng' });
 
     addFamilyMember(invite.family_id, userId);
     rememberFamily(userId, invite.family_id);
@@ -156,11 +189,24 @@ router.post('/accept/:token', verifyJWT, (req: AuthRequest, res: Response): void
       const reverse = REVERSE[invite.relation_type];
       if (reverse) link.run(uuidv4(), invite.family_id, userId, invite.created_by, reverse);
     }
-    return { invite };
-  }).immediate();
+    return { invite, passwordChanged: own.changed };
+  });
+  let outcome: Accepted | Refusal;
+  try {
+    outcome = accept.immediate();
+  } catch (err) {
+    if (!(err instanceof RolledBack)) throw err;
+    outcome = err.refusal;
+  }
 
-  if ('error' in outcome) { res.status(outcome.status).json({ error: outcome.error }); return; }
+  if ('error' in outcome) {
+    const { status, ...body } = outcome;
+    res.status(status).json(body);
+    return;
+  }
   const { invite } = outcome;
+  // Mật khẩu vừa thay: mọi phiên cũ đã hết hiệu lực, ngắt cả kết nối realtime mở bằng token cũ
+  if (outcome.passwordChanged) disconnectAccount(userId);
 
   const inviter = db.prepare('SELECT id, name, avatar FROM users WHERE id = ?').get(invite.created_by);
   // Gia đình đang mở nằm trong token: trả token mới (cùng hạn với token đang dùng) để client mở
@@ -170,7 +216,8 @@ router.post('/accept/:token', verifyJWT, (req: AuthRequest, res: Response): void
     inviter,
     token: reissueForFamily(req, invite.family_id),
     ...sessionFamilyFields(userId, invite.family_id),
+    ...(outcome.passwordChanged ? { password_changed: true } : {}),
   });
-});
+}));
 
 export default router;

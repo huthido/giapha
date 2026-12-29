@@ -118,6 +118,22 @@ if (!existingCols.includes('password_set_by_other')) {
   })();
   if (flagged > 0) console.log(`[db] ${flagged} tài khoản đang dùng mật khẩu do người tạo hồ sơ đặt: sẽ được nhắc đổi`);
 }
+// password_known_by_other = 1 khi mật khẩu từng do NGƯỜI KHÁC đặt (quản trị viên đặt lại, người tạo
+// hồ sơ đặt hộ / cấp đăng nhập). Khác password_set_by_other ở chỗ cờ này KHÔNG BAO GIỜ về 0: người
+// đặt hộ biết mật khẩu nên cũng tự "đổi" được rồi đưa mật khẩu mới cho chủ tài khoản, và máy chủ
+// không phân biệt được hai người. Tài khoản mang cờ phải đặt mật khẩu mới mỗi lần vào / tạo một
+// gia đình (lib/passwords.ts), để mật khẩu người của gia đình cũ từng biết không mở được gia đình mới.
+if (!existingCols.includes('password_known_by_other')) {
+  // Thêm cột và đánh dấu trong cùng một transaction (lý do như password_set_by_other ở trên).
+  // Tài khoản đang được nhắc đổi, và hồ sơ do người khác tạo mà đã có mật khẩu thật, đều tính.
+  db.transaction(() => {
+    db.exec('ALTER TABLE users ADD COLUMN password_known_by_other INTEGER NOT NULL DEFAULT 0');
+    db.prepare(
+      `UPDATE users SET password_known_by_other = 1
+       WHERE password LIKE '$2%' AND (password_set_by_other = 1 OR managed_by IS NOT NULL)`
+    ).run();
+  })();
+}
 addIfMissing('death_date', 'TEXT');
 
 // Migration: branches table

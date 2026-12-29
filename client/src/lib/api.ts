@@ -37,10 +37,13 @@ function httpErrorMessage(status: number): string {
  */
 export class ApiError extends Error {
   readonly status: number;
-  constructor(message: string, status: number) {
+  /** Trường `code` của phản hồi lỗi, nếu server có gửi (vd. `own_password_required`). */
+  readonly code?: string;
+  constructor(message: string, status: number, code?: string) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -84,7 +87,10 @@ async function request<T>(path: string, options: RequestInit = {}, tokenOverride
     if (res.status === 403 && token && hasField(body, 'code', 'family_required') && getToken() === token) {
       window.dispatchEvent(new Event(FAMILY_REQUIRED_EVENT));
     }
-    throw new ApiError(message || httpErrorMessage(res.status), res.status);
+    const code = typeof body === 'object' && body !== null && 'code' in body && typeof body.code === 'string'
+      ? body.code
+      : undefined;
+    throw new ApiError(message || httpErrorMessage(res.status), res.status, code);
   }
   try {
     return await res.json() as T;

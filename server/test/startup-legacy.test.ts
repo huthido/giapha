@@ -46,6 +46,18 @@ test('khởi động trên DB kiểu cũ: gom vào đúng một gia đình, có 
   assert.match(server.output(), /\[migration\] Đã gom dữ liệu cũ vào gia đình "Gia đình Ông Cả"/);
 });
 
+test('tài khoản do người khác tạo mà đã có mật khẩu thật được đánh dấu "mật khẩu người khác từng biết"', () => {
+  const db = server.openDb();
+  try {
+    const marked = (db.prepare('SELECT id FROM users WHERE password_known_by_other = 1 ORDER BY id').all() as { id: string }[]).map(u => u.id);
+    // da_nhan: hồ sơ do admin1 tạo, đã có mật khẩu thật. Hồ sơ chưa có đăng nhập (mật khẩu rỗng)
+    // và tài khoản tự đăng ký thì không.
+    assert.deepEqual(marked, ['da_nhan']);
+  } finally {
+    db.close();
+  }
+});
+
 test('người đang đăng nhập từ trước (token chưa có gia đình) dùng tiếp được và thấy dữ liệu cũ', async () => {
   const con = oldSession('con');
   const me = await call(server, 'GET', '/api/auth/me', { as: con });

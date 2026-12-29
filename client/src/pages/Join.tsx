@@ -11,6 +11,9 @@ import { savePendingInvite, clearPendingInvite } from '../lib/pendingInvite';
 import { ThemeToggle } from '../components/ui/ThemeToggle';
 import { Avatar } from '../components/ui/Avatar';
 import { formatDate } from '../lib/utils';
+import { OwnPasswordField } from '../components/auth/OwnPasswordField';
+import { needsOwnPassword, ownPasswordBody, ownPasswordReady, EMPTY_OWN_PASSWORD } from '../lib/ownPassword';
+import type { OwnPasswordState } from '../lib/ownPassword';
 
 const SERVER = import.meta.env.VITE_SERVER_URL ?? 'http://localhost:5109';
 
@@ -53,7 +56,8 @@ export function Join() {
 
   // Lời nhắc do trang đăng nhập gửi sang khi đăng nhập Google/Facebook bị từ chối vì email đã có
   // tài khoản (xem lib/oauthErrors). Người đó đã có tài khoản nên mở sẵn tab đăng nhập.
-  const oauthNotice = (useLocation().state as OAuthNoticeState | null)?.oauthNotice ?? '';
+  const locationState = useLocation().state as (OAuthNoticeState & OwnPasswordState) | null;
+  const oauthNotice = locationState?.oauthNotice ?? '';
   const [mode, setMode] = useState<Mode>(() => (oauthNotice ? 'login' : 'register'));
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -61,6 +65,10 @@ export function Join() {
   const [showPw, setShowPw] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [accepting, setAccepting] = useState(false);
+  // Server đòi tài khoản đặt mật khẩu mới trước khi vào gia đình này (mật khẩu hiện tại từng do
+  // người khác đặt hộ, xem lib/ownPassword). Trang /auth/callback gặp trước thì báo sẵn qua state.
+  const [ownPasswordNeeded, setOwnPasswordNeeded] = useState(() => !!locationState?.ownPasswordRequired);
+  const [ownPassword, setOwnPassword] = useState(EMPTY_OWN_PASSWORD);
 
   useEffect(() => {
     if (!token) return;
@@ -164,9 +172,20 @@ export function Join() {
   const joinFamily = async (): Promise<FamilySession | null> => {
     clearPendingInvite();
     const timeout = timeoutSignal(SESSION_LOAD_TIMEOUT_MS);
+    const sentPassword = ownPasswordNeeded && ownPasswordReady(ownPassword) ? ownPassword : undefined;
     try {
-      return await api.post<FamilySession>(`/invites/accept/${token}`, undefined, timeout.signal);
+      return await api.post<FamilySession>(
+        `/invites/accept/${token}`, sentPassword ? ownPasswordBody(sentPassword) : undefined, timeout.signal,
+      );
     } catch (err: unknown) {
+      // Phải đặt mật khẩu mới trước: không phải lỗi, ô đặt mật khẩu hiện ra và tự giải thích.
+      // Đã gửi mật khẩu mà vẫn bị đòi (mật khẩu vừa bị đổi ở nơi khác) thì báo như một lỗi thường.
+      if (needsOwnPassword(err)) {
+        setOwnPasswordNeeded(true);
+        // Vừa đăng nhập bằng mật khẩu ngay trên trang này: điền sẵn ô "mật khẩu hiện tại"
+        setOwnPassword(p => (p.current || mode !== 'login' ? p : { ...p, current: password }));
+        if (!sentPassword) return null;
+      }
       console.error('[join] Chưa nhận được lời mời', err);
       const timedOut = err instanceof DOMException && err.name === 'AbortError';
       const reason = timedOut ? 'Máy chủ phản hồi quá chậm' : err instanceof Error && err.message ? err.message : 'Đã xảy ra lỗi';
@@ -175,7 +194,11 @@ export function Join() {
       const refused = err instanceof ApiError && err.status >= 400 && err.status < 500;
       showToast(refused
         ? `Chưa nhận được lời mời: ${reason}`
-        : `Chưa rõ lời mời đã được nhận hay chưa (${reason}). Hãy bấm "Chấp nhận lời mời" để thử lại.`, 'error');
+        : sentPassword
+          // Nếu server đã nhận thì mật khẩu cũng đã đổi và phiên này hết hiệu lực: lần thử lại sẽ
+          // đưa về trang đăng nhập, phải nói trước là dùng mật khẩu nào.
+          ? `Chưa rõ lời mời đã được nhận hay chưa (${reason}). Hãy thử lại; nếu bị đưa về trang đăng nhập, hãy đăng nhập bằng mật khẩu mới vừa đặt rồi mở lại link mời.`
+          : `Chưa rõ lời mời đã được nhận hay chưa (${reason}). Hãy bấm "Chấp nhận lời mời" để thử lại.`, 'error');
       if (err instanceof ApiError && (err.status === 404 || err.status === 410)) retryPreview();
       return null;
     } finally {
@@ -207,7 +230,8 @@ export function Join() {
     }
   };
 
-  const handleAcceptAsLoggedIn = async () => {
+  const handleAcceptAsLoggedIn = async (e: FormEvent) => {
+    e.preventDefault();
     if (!user) return;
     setAccepting(true);
     try {
@@ -341,21 +365,24 @@ export function Join() {
         <div className="px-8 py-6">
           {/* Nếu đã đăng nhập */}
           {user ? (
-            <div className="text-center space-y-4">
+            <form onSubmit={handleAcceptAsLoggedIn} className="text-center space-y-4">
               <p className="text-sm text-gray-600 dark:text-gray-300">
                 Bạn đang đăng nhập với tài khoản <strong>{user.name}</strong>.
                 Nhấn bên dưới để vào <strong>{preview!.family_name}</strong> và kết nối với {preview!.inviter_name}.
               </p>
-              <button onClick={handleAcceptAsLoggedIn} disabled={accepting}
+              {ownPasswordNeeded && (
+                <OwnPasswordField id="join-own-password" value={ownPassword} onChange={setOwnPassword} disabled={accepting} />
+              )}
+              <button type="submit" disabled={accepting || (ownPasswordNeeded && !ownPasswordReady(ownPassword))}
                 className="w-full flex items-center justify-center gap-2 py-3 bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-white font-semibold rounded-xl transition-colors">
                 <UserCheck size={18} />
-                {accepting ? 'Đang kết nối...' : 'Chấp nhận lời mời'}
+                {accepting ? 'Đang kết nối...' : ownPasswordNeeded ? 'Đặt mật khẩu và vào gia đình' : 'Chấp nhận lời mời'}
               </button>
               <p className="text-xs text-gray-400 dark:text-gray-500">
                 Hoặc{' '}
                 <Link to="/" className="text-amber-500 hover:text-amber-600">về trang chủ</Link>
               </p>
-            </div>
+            </form>
           ) : (
             <>
               <div className="text-center mb-6">

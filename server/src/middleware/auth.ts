@@ -42,6 +42,8 @@ interface TokenPayload { userId?: unknown; tv?: unknown; iat?: unknown; exp?: un
 
 export interface VerifiedToken {
   userId: string;
+  /** Số `tv` của token; đã khớp `users.token_version` lúc kiểm. */
+  tokenVersion: number;
   issuedAt: number | null;
   /** Thời điểm token hết hạn (giây kể từ epoch). */
   expiresAt: number | null;
@@ -78,6 +80,7 @@ export function verifyToken(token: string): VerifiedToken | null {
   if (tv !== current) return null;
   return {
     userId: payload.userId,
+    tokenVersion: tv,
     issuedAt: typeof payload.iat === 'number' ? payload.iat : null,
     expiresAt: typeof payload.exp === 'number' ? payload.exp : null,
     reauthAt: typeof payload.ra === 'number' ? payload.ra : null,
@@ -118,13 +121,18 @@ export function familySessionFromToken(token: string): FamilySession | null {
 // (gia đình chưa kiểm tư cách thành viên).
 const verifiedTokens = new WeakMap<Request, VerifiedToken>();
 
+/**
+ * Câu trả lời 401 cho phiên không còn hiệu lực. `code` để client phân biệt với các lỗi 401 khác
+ * (vd. sai mật khẩu link chia sẻ) và đưa về trang đăng nhập.
+ */
+export const SESSION_EXPIRED = { error: 'Phiên đăng nhập đã hết hạn, hãy đăng nhập lại', code: 'session_expired' } as const;
+
 export function verifyJWT(req: AuthRequest, res: Response, next: NextFunction): void {
   const token = extractToken(req);
   if (!token) { res.status(401).json({ error: 'Bạn chưa đăng nhập' }); return; }
   const verified = verifyToken(token);
   if (!verified) {
-    // `code` để client phân biệt với các lỗi 401 khác (vd. sai mật khẩu link chia sẻ) và đưa về trang đăng nhập
-    res.status(401).json({ error: 'Phiên đăng nhập đã hết hạn, hãy đăng nhập lại', code: 'session_expired' });
+    res.status(401).json(SESSION_EXPIRED);
     return;
   }
   verifiedTokens.set(req, verified);
@@ -148,6 +156,18 @@ function verifiedTokenOf(req: AuthRequest): VerifiedToken {
   const verified = verifiedTokens.get(req);
   if (!verified) throw new Error('Cần verifyJWT trước khi cấp lại token cho phiên');
   return verified;
+}
+
+/**
+ * Phiên của yêu cầu này CÒN hiệu lực ngay lúc này? `verifyJWT` chỉ kiểm lúc yêu cầu tới; handler
+ * có `await` (băm mật khẩu) trước khi cấp lại token phải gọi lại hàm này TRONG transaction ghi của
+ * mình: trong lúc chờ, mật khẩu có thể đã được đổi ở nơi khác (mọi phiên cũ bị thu hồi), và
+ * `reissueForFamily` ký theo phiên bản token MỚI NHẤT — không kiểm lại thì một phiên vừa bị thu
+ * hồi nhận được token còn sống.
+ */
+export function sessionStillValid(req: AuthRequest): boolean {
+  const verified = verifiedTokenOf(req);
+  return tokenVersionOf(verified.userId) === verified.tokenVersion;
 }
 
 /**

@@ -4,6 +4,8 @@ import { Link, useNavigate } from 'react-router-dom';
 import { GitBranch, Home, LogOut, Plus, Shield, Link2, Check } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { ThemeToggle } from '../components/ui/ThemeToggle';
+import { OwnPasswordField } from '../components/auth/OwnPasswordField';
+import { needsOwnPassword, ownPasswordReady, EMPTY_OWN_PASSWORD } from '../lib/ownPassword';
 
 const FAMILY_NAME_MAX = 80; // khớp FAMILY_NAME_MAX của server (lib/families.ts)
 
@@ -34,6 +36,9 @@ export function Welcome() {
   const [busy, setBusy] = useState<string | null>(null); // 'create' hoặc id gia đình đang mở
   const [error, setError] = useState('');
   const [inviteError, setInviteError] = useState('');
+  // Server đòi đặt mật khẩu mới trước khi tạo gia đình (mật khẩu hiện tại từng do người khác đặt hộ)
+  const [ownPasswordNeeded, setOwnPasswordNeeded] = useState(false);
+  const [ownPassword, setOwnPassword] = useState(EMPTY_OWN_PASSWORD);
 
   // Thông tin gia đình trong bộ nhớ có thể đã cũ (vừa nhận lời mời ở trang khác, vừa bị gỡ khỏi
   // một gia đình): hỏi lại một lần khi vào trang. Hỏi không được thì cứ dùng thông tin đang có.
@@ -71,10 +76,18 @@ export function Welcome() {
     if (!cleaned || busy) return;
     setError('');
     setBusy('create');
+    const sentPassword = ownPasswordNeeded ? ownPassword : undefined;
     try {
-      await createFamily(cleaned); // thành công thì trang tự tải lại
+      await createFamily(cleaned, sentPassword); // thành công thì trang tự tải lại
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Chưa tạo được gia đình, hãy thử lại');
+      if (needsOwnPassword(err)) {
+        setOwnPasswordNeeded(true);
+        // Lần đầu bị đòi: ô đặt mật khẩu tự giải thích, không báo lỗi. Đã gửi mật khẩu mà vẫn bị
+        // đòi (mật khẩu vừa bị đổi ở nơi khác) thì phải nói ra.
+        if (sentPassword) setError(err instanceof Error ? err.message : 'Chưa tạo được gia đình, hãy thử lại');
+      } else {
+        setError(err instanceof Error ? err.message : 'Chưa tạo được gia đình, hãy thử lại');
+      }
       setBusy(null);
     }
   };
@@ -140,14 +153,20 @@ export function Welcome() {
 
         <section className="mb-6">
           <h2 className={sectionTitle}><Plus size={15} /> Tạo gia đình mới</h2>
-          <form onSubmit={create} className="flex gap-2">
-            <label htmlFor="family-name" className="sr-only">Tên gia đình</label>
-            <input id="family-name" value={name} onChange={e => setName(e.target.value)} maxLength={FAMILY_NAME_MAX}
-              placeholder="Ví dụ: Gia đình họ Nguyễn" className={inputClass} />
-            <button type="submit" disabled={!name.trim() || busy !== null}
-              className="shrink-0 px-4 bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white text-sm font-medium rounded-xl min-h-[48px] touch-manipulation">
-              {busy === 'create' ? 'Đang tạo…' : 'Tạo'}
-            </button>
+          <form onSubmit={create} className="space-y-3">
+            <div className="flex gap-2">
+              <label htmlFor="family-name" className="sr-only">Tên gia đình</label>
+              <input id="family-name" value={name} onChange={e => setName(e.target.value)} maxLength={FAMILY_NAME_MAX}
+                placeholder="Ví dụ: Gia đình họ Nguyễn" className={inputClass} />
+              <button type="submit"
+                disabled={!name.trim() || busy !== null || (ownPasswordNeeded && !ownPasswordReady(ownPassword))}
+                className="shrink-0 px-4 bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white text-sm font-medium rounded-xl min-h-[48px] touch-manipulation">
+                {busy === 'create' ? 'Đang tạo…' : 'Tạo'}
+              </button>
+            </div>
+            {ownPasswordNeeded && (
+              <OwnPasswordField id="family-own-password" value={ownPassword} onChange={setOwnPassword} disabled={busy !== null} />
+            )}
           </form>
           <p className="mt-1.5 text-xs text-gray-400 dark:text-gray-500">Bạn sẽ là quản trị viên của gia đình này và mời người thân vào sau.</p>
         </section>

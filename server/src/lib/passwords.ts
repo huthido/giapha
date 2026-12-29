@@ -1,5 +1,5 @@
 import bcrypt from 'bcryptjs';
-import type { Response } from 'express';
+import type { NextFunction, Request, Response } from 'express';
 import rateLimit from 'express-rate-limit';
 import db from '../db/database';
 import type { AuthRequest } from '../middleware/auth';
@@ -10,6 +10,16 @@ import type { AuthRequest } from '../middleware/auth';
  */
 export const hasPasswordLogin = (stored: unknown): boolean =>
   typeof stored === 'string' && /^\$2[aby]\$/.test(stored);
+
+/** bcrypt cắt bỏ phần sau byte thứ 72; chặn trước để mật khẩu không bị rút ngắn âm thầm. */
+const MAX_PASSWORD_BYTES = 72;
+
+/** Lỗi của mật khẩu mới, hoặc null nếu dùng được. Chung cho đổi, đặt lại và đặt mật khẩu của riêng mình. */
+export function newPasswordError(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length < 8) return 'Mật khẩu mới phải có ít nhất 8 ký tự';
+  if (Buffer.byteLength(value, 'utf8') > MAX_PASSWORD_BYTES) return 'Mật khẩu mới quá dài';
+  return null;
+}
 
 /**
  * Giới hạn cho các thao tác hỏi mật khẩu của người đang đăng nhập (đổi mật khẩu, đặt lại mật khẩu
@@ -79,4 +89,104 @@ export async function confirmOwnIdentity(req: AuthRequest, res: Response, suppli
     return false;
   }
   return true;
+}
+
+// ── Mật khẩu do người khác đặt không được theo tài khoản sang gia đình khác ─────────────────────
+//
+// Quản trị viên gia đình đặt lại được mật khẩu của tài khoản chỉ thuộc gia đình mình, và người tạo
+// hồ sơ đặt mật khẩu cho hồ sơ đó: họ BIẾT mật khẩu (và có thể còn giữ một phiên đăng nhập). Nếu
+// tài khoản sau đó vào thêm hoặc tạo một gia đình khác mà vẫn dùng mật khẩu ấy, người kia đăng
+// nhập được vào gia đình mới dưới tên chủ tài khoản. Nên mọi thao tác đưa tài khoản vào một gia
+// đình (nhận lời mời, tạo gia đình) đòi tài khoản như vậy đặt mật khẩu mới NGAY TRONG thao tác đó:
+// mật khẩu cũ và mọi phiên cũ hết hiệu lực cùng lúc tài khoản có mặt ở gia đình mới.
+//
+// Cờ `password_known_by_other` KHÔNG BAO GIỜ tự về 0, kể cả sau bước này: máy chủ không có cách
+// nào (email xác nhận…) để phân biệt chủ tài khoản với người đặt hộ đang đăng nhập bằng mật khẩu
+// mình đặt. Nếu đặt mật khẩu mới là xoá được cờ, người đặt hộ chỉ cần tự tạo một gia đình trống
+// dưới tên tài khoản đó, đưa mật khẩu "mới" cho chủ tài khoản, rồi chờ họ vào gia đình khác mà
+// không bị hỏi gì. Giữ cờ thì LẦN NÀO vào / tạo gia đình tài khoản cũng thay mật khẩu, nên ngay
+// lúc chủ tài khoản tự mình vào một gia đình, mọi người từng biết mật khẩu trước đó đều bị loại.
+// Cùng lý do, tự đổi mật khẩu (POST /auth/change-password) không thay được bước này.
+
+/** Mã lỗi: thao tác cần gửi kèm `current_password` + `new_password`. Client hiện ô đặt mật khẩu mới khi gặp mã này. */
+export const OWN_PASSWORD_REQUIRED = 'own_password_required';
+
+/**
+ * passwordLimiter cho các route nhận mật khẩu mới tuỳ chọn (nhận lời mời, tạo gia đình): chỉ áp
+ * dụng khi yêu cầu có gửi mật khẩu mới, để người vừa gõ sai mật khẩu nhiều lần ở chỗ khác vẫn
+ * nhận được lời mời. Phải đứng SAU verifyJWT. Handler đặt `res.locals.notAPasswordGuess = true`
+ * rồi hạ xuống false đúng ở lần từ chối `wrongCurrent` của prepareOwnPassword.
+ */
+export function ownPasswordLimiter(req: Request, res: Response, next: NextFunction): void {
+  const supplied = (req.body as { new_password?: unknown } | undefined)?.new_password;
+  if (supplied === undefined || supplied === null || supplied === '') { next(); return; }
+  passwordLimiter(req, res, next);
+}
+
+/** Mật khẩu mới đã băm, kèm chuỗi băm nó thay thế (để phát hiện mật khẩu vừa bị đổi ở nơi khác). */
+export interface OwnPassword { hashed: string; replaces: string }
+
+/** Chuỗi băm hiện tại nếu tài khoản đang đăng nhập được bằng mật khẩu người khác từng đặt; không thì null. */
+function passwordKnownByOther(userId: string): string | null {
+  const row = db.prepare('SELECT password, password_known_by_other FROM users WHERE id = ?')
+    .get(userId) as { password: string; password_known_by_other: number } | undefined;
+  return row && row.password_known_by_other && hasPasswordLogin(row.password) ? row.password : null;
+}
+
+/**
+ * Bước chuẩn bị, NGOÀI transaction (so và băm mật khẩu là bất đồng bộ). `supplied` là thân yêu
+ * cầu: `new_password` và `current_password`. Trả về:
+ *  - `null`: tài khoản không cần đặt mật khẩu mới, hoặc cần mà người gọi chưa gửi — khi đó
+ *    takeOwnPassword trong transaction sẽ từ chối với mã OWN_PASSWORD_REQUIRED;
+ *  - `{ error }`: không dùng được (400). `wrongCurrent` = sai mật khẩu hiện tại: đó là một lần
+ *    đoán mật khẩu, nơi gọi phải để ownPasswordLimiter đếm;
+ *  - mật khẩu đã băm, đưa cho takeOwnPassword.
+ * Phải nhập đúng mật khẩu hiện tại như khi tự đổi mật khẩu: người chỉ cầm được một phiên đăng
+ * nhập (máy bỏ quên, token lộ) không được nhân đó đặt luôn mật khẩu của tài khoản.
+ */
+export async function prepareOwnPassword(
+  userId: string, supplied: { new_password?: unknown; current_password?: unknown } | undefined,
+): Promise<OwnPassword | { error: string; wrongCurrent?: true } | null> {
+  const stored = passwordKnownByOther(userId);
+  const next = supplied?.new_password;
+  if (!stored || next === undefined || next === null || next === '') return null;
+  const invalid = newPasswordError(next);
+  if (invalid) return { error: invalid };
+  const current = supplied?.current_password;
+  if (typeof current !== 'string' || !current) return { error: 'Hãy nhập mật khẩu hiện tại của bạn' };
+  if (!(await bcrypt.compare(current, stored))) return { error: 'Mật khẩu hiện tại không đúng', wrongCurrent: true };
+  // Đặt lại đúng mật khẩu người kia đã biết thì bước này vô nghĩa
+  if (current === next) return { error: 'Mật khẩu mới phải khác mật khẩu hiện tại' };
+  return { hashed: await bcrypt.hash(next as string, 10), replaces: stored };
+}
+
+/**
+ * Gọi TRONG transaction của thao tác đưa tài khoản vào một gia đình, TRƯỚC khi ghi bất cứ gì.
+ * Trả về `{ refused }` để nơi gọi từ chối (chưa có gì được ghi), hoặc `{ changed }`: true nếu vừa
+ * thay mật khẩu — khi đó mọi phiên cũ đã hết hiệu lực, nơi gọi phải ngắt kết nối realtime của tài
+ * khoản (disconnectAccount) và trả token mới.
+ */
+export function takeOwnPassword(
+  userId: string, prepared: OwnPassword | null,
+): { refused: { status: number; body: { error: string; code: string } } } | { changed: boolean } {
+  const stored = passwordKnownByOther(userId);
+  if (!stored) return { changed: false };
+  if (!prepared) {
+    return { refused: { status: 409, body: {
+      error: 'Mật khẩu của tài khoản này từng do người khác đặt hộ. Hãy đặt một mật khẩu mới của riêng bạn để tiếp tục.',
+      code: OWN_PASSWORD_REQUIRED,
+    } } };
+  }
+  // Mật khẩu vừa bị đổi / đặt lại trong lúc chờ băm: mật khẩu hiện tại đã nhập không còn là nó
+  if (prepared.replaces !== stored) {
+    return { refused: { status: 409, body: {
+      error: 'Mật khẩu của tài khoản vừa được đổi ở nơi khác, hãy thử lại',
+      code: OWN_PASSWORD_REQUIRED,
+    } } };
+  }
+  // password_known_by_other giữ nguyên 1 — xem giải thích ở đầu phần này
+  db.prepare(
+    `UPDATE users SET password = ?, token_version = token_version + 1, password_set_by_other = 0 WHERE id = ?`
+  ).run(prepared.hashed, userId);
+  return { changed: true };
 }

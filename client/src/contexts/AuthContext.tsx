@@ -2,6 +2,8 @@ import { createContext, useContext, useState, useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import type { FamilySummary, User } from '../types';
 import { api, FAMILY_REQUIRED_EVENT, SESSION_EXPIRED_EVENT, SESSION_LOAD_TIMEOUT_MS, timeoutSignal } from '../lib/api';
+import { ownPasswordBody } from '../lib/ownPassword';
+import type { OwnPasswordInput } from '../lib/ownPassword';
 
 /** Phần thông tin gia đình server trả kèm token mới (đổi gia đình, tạo gia đình, nhận lời mời). */
 export interface FamilySession {
@@ -39,7 +41,8 @@ interface AuthContextType {
    */
   switchFamily: (familyId: string) => Promise<void>;
   /** Tạo gia đình mới (mình là quản trị viên đầu tiên) rồi mở nó, như switchFamily. */
-  createFamily: (name: string) => Promise<void>;
+  /** `ownPassword`: chỉ gửi khi server đã đòi đặt mật khẩu mới (xem lib/ownPassword). */
+  createFamily: (name: string, ownPassword?: OwnPasswordInput) => Promise<void>;
   /** Dùng token mới server vừa cấp cho một gia đình (sau khi nhận lời mời) rồi tải lại trang ở `path`. */
   adoptFamilySession: (session: FamilySession, path?: string) => void;
 }
@@ -223,8 +226,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     adoptFamilySession(await api.post<FamilySession>('/auth/switch-family', { family_id: familyId }));
   };
 
-  const createFamily = async (name: string): Promise<void> => {
-    adoptFamilySession(await api.post<FamilySession>('/families', { name }));
+  const createFamily = async (name: string, ownPassword?: OwnPasswordInput): Promise<void> => {
+    adoptFamilySession(await api.post<FamilySession>(
+      '/families', ownPassword ? { name, ...ownPasswordBody(ownPassword) } : { name },
+    ));
   };
 
   return (
