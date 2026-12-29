@@ -9,7 +9,12 @@ interface AuthContextType {
   login: (token: string, user: User) => void;
   logout: () => void;
   updateUser: (user: User) => void;
+  /** Đang hỏi server xem token thuộc về ai; chưa biết có đăng nhập hay không. */
   loading: boolean;
+  /** Câu lỗi của lần hỏi gần nhất (mất mạng, máy chủ lỗi); null khi chưa hỏng lần nào. */
+  loadError: string | null;
+  /** Hỏi lại ngay, không chờ lần tự thử lại kế tiếp. */
+  retrySession: () => void;
 }
 
 const AuthContext = createContext<AuthContextType | null>(null);
@@ -29,53 +34,60 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [token, setToken] = useState<string | null>(localStorage.getItem('giapha_token'));
   // Chỉ phải chờ khi có token cần hỏi lại server; không có token thì biết ngay là chưa đăng nhập
   const [loading, setLoading] = useState(() => !!localStorage.getItem('giapha_token'));
-
-  useEffect(() => {
-    const storedToken = localStorage.getItem('giapha_token');
-    if (storedToken) {
-      api.get<User>('/auth/me')
-        .then(u => setUser(u))
-        .catch(() => { localStorage.removeItem('giapha_token'); setToken(null); })
-        .finally(() => setLoading(false));
-    }
-  }, []);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const retryRef = useRef<() => void>(() => {});
 
   // api.ts đã xoá token khỏi localStorage khi server báo phiên hết hiệu lực; bỏ nốt trạng thái
   // trong bộ nhớ để các route bảo vệ đưa về trang đăng nhập.
   useEffect(() => {
-    const onExpired = () => { setToken(null); setUser(null); setLoading(false); };
+    const onExpired = () => { setToken(null); setUser(null); setLoading(false); setLoadError(null); };
     window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
     return () => window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
   }, []);
 
-  // Tab khác của cùng trình duyệt đăng xuất, đăng nhập hoặc đổi mật khẩu: localStorage dùng
-  // chung nên các gọi API của tab này đã theo token mới, nhưng trạng thái trong bộ nhớ (và kết
-  // nối realtime mở bằng token cũ) thì chưa. Sự kiện `storage` chỉ bắn ở các tab KHÁC tab ghi.
   const userRef = useRef<User | null>(null);
   useEffect(() => { userRef.current = user; }, [user]);
 
+  // Hỏi server xem token đang lưu thuộc về ai: lúc mở trang, và mỗi khi tab khác đổi phiên.
   useEffect(() => {
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
 
-    // Tải người dùng của token `expected`; lỗi tạm thời (mất mạng, 502) thì thử lại thưa dần.
-    // Dừng khi phiên lại đổi tiếp (kể cả bị api.ts đăng xuất vì token hết hiệu lực).
+    // Tải người dùng của token `expected`. Chỉ server mới được kết luận token hết hiệu lực (khi đó
+    // api.ts tự đăng xuất); lỗi tạm thời (mất mạng, 502) thì GIỮ token, báo lỗi ra màn chờ và thử
+    // lại thưa dần — xoá token ở đây sẽ đăng xuất oan cả các tab khác chỉ vì rớt mạng lúc mở trang.
+    // Dừng khi phiên lại đổi tiếp.
     const loadUser = (expected: string, attempt: number) => {
+      clearTimeout(retryTimer);
+      if (localStorage.getItem('giapha_token') !== expected) return;
       api.get<User>('/auth/me')
         .then(u => {
           if (localStorage.getItem('giapha_token') !== expected) return;
           setUser(u);
+          setLoadError(null);
           setLoading(false);
         })
         .catch(err => {
-          if (localStorage.getItem('giapha_token') !== expected) return;
-          console.error('[auth] Không tải được thông tin sau khi tab khác đổi phiên đăng nhập, sẽ thử lại', err);
+          if (localStorage.getItem('giapha_token') !== expected) return; // đã đăng xuất hoặc đổi phiên
+          console.error('[auth] Không tải được thông tin đăng nhập, sẽ thử lại', err);
+          setLoadError(err instanceof Error ? err.message : 'Không tải được thông tin đăng nhập');
           retryTimer = setTimeout(() => loadUser(expected, attempt + 1), Math.min(2000 * 2 ** attempt, 30_000));
         });
     };
+    retryRef.current = () => {
+      const current = localStorage.getItem('giapha_token');
+      if (current) loadUser(current, 0);
+    };
 
+    const stored = localStorage.getItem('giapha_token');
+    if (stored) loadUser(stored, 0);
+
+    // Tab khác của cùng trình duyệt đăng xuất, đăng nhập hoặc đổi mật khẩu: localStorage dùng
+    // chung nên các gọi API của tab này đã theo token mới, nhưng trạng thái trong bộ nhớ (và kết
+    // nối realtime mở bằng token cũ) thì chưa. Sự kiện `storage` chỉ bắn ở các tab KHÁC tab ghi.
     const onStorage = (e: StorageEvent) => {
       if (e.key !== 'giapha_token' && e.key !== null) return; // null = localStorage.clear()
       clearTimeout(retryTimer);
+      setLoadError(null);
       const next = localStorage.getItem('giapha_token');
       setToken(next);
       if (!next) { setUser(null); setLoading(false); return; }
@@ -94,6 +106,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setToken(t);
     setUser(u);
     setLoading(false); // có thể đang chờ tải người dùng theo token của tab khác
+    setLoadError(null);
   };
 
   const logout = () => {
@@ -101,12 +114,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setToken(null);
     setUser(null);
     setLoading(false);
+    setLoadError(null);
   };
+
+  const retrySession = () => retryRef.current();
 
   const updateUser = (u: User) => setUser(u);
 
   return (
-    <AuthContext.Provider value={{ user, token, login, logout, updateUser, loading }}>
+    <AuthContext.Provider value={{ user, token, login, logout, updateUser, loading, loadError, retrySession }}>
       {children}
     </AuthContext.Provider>
   );
