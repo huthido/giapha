@@ -114,15 +114,19 @@ router.post('/login', authLimiter, asyncHandler(async (req: Request, res: Respon
 router.get('/me', verifyJWT, (req: AuthRequest, res: Response): void => {
   const row = db.prepare(
     `SELECT id, name, email, role, avatar, bio, date_of_birth, phone, address, cover_photo, created_at,
-            password, password_set_by_other
+            password, password_set_by_other, google_id, facebook_id
      FROM users WHERE id = ?`
-  ).get(req.userId) as ({ password: string; password_set_by_other: number } & Record<string, unknown>) | undefined;
+  ).get(req.userId) as ({
+    password: string; password_set_by_other: number; google_id: string | null; facebook_id: string | null;
+  } & Record<string, unknown>) | undefined;
   if (!row) {
     res.status(404).json({ error: 'Không tìm thấy người dùng' });
     return;
   }
-  const { password: _pw, password_set_by_other: _ps, ...user } = row;
-  res.json({ ...user, ...passwordFlags(row) });
+  const { password: _pw, password_set_by_other: _ps, google_id, facebook_id, ...user } = row;
+  // Nhà cung cấp đã nối với tài khoản: client cần để hiện đúng nút "Xác thực lại với …"
+  const oauth_providers = [google_id && 'google', facebook_id && 'facebook'].filter(Boolean);
+  res.json({ ...user, ...passwordFlags(row), oauth_providers });
 });
 
 // POST /auth/change-password — chủ tài khoản tự đổi mật khẩu. Đổi xong mọi phiên đăng nhập cũ

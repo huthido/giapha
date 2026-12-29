@@ -20,6 +20,8 @@ export interface User {
   has_password?: number;
   /** 1 khi mật khẩu do người tạo hồ sơ hoặc quản trị viên đặt hộ và chủ tài khoản chưa tự đổi. */
   must_change_password?: number;
+  /** Chỉ có ở /auth/me: nhà cung cấp đã nối với tài khoản, để hiện nút "Xác thực lại với …". */
+  oauth_providers?: ('google' | 'facebook')[];
 }
 
 export interface FamilyNode {

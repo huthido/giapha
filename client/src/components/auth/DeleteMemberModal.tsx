@@ -5,6 +5,7 @@ import { Modal } from '../ui/Modal';
 import { api } from '../../lib/api';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../ui/Toast';
+import { ReauthNotice } from './ReauthNotice';
 
 interface Props {
   /** Thành viên sắp bị xoá tài khoản; null thì hộp thoại đóng. */
@@ -20,7 +21,7 @@ export function DeleteMemberModal({ member, onClose, onDeleted }: Props) {
   const [adminPassword, setAdminPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  // Admin chỉ đăng nhập bằng Google/Facebook không có mật khẩu: server đòi phiên vừa đăng nhập
+  // Admin chỉ đăng nhập bằng Google/Facebook không có mật khẩu: server đòi xác thực lại với nhà cung cấp
   const needsAdminPassword = !!user?.has_password;
 
   const close = () => {
@@ -68,10 +69,7 @@ export function DeleteMemberModal({ member, onClose, onDeleted }: Props) {
               autoComplete="current-password" required autoFocus className={inputClass} />
           </div>
         ) : (
-          <p className="text-xs text-gray-500 dark:text-gray-400">
-            Tài khoản của bạn đăng nhập bằng Google/Facebook nên không có mật khẩu để xác nhận:
-            thao tác này chỉ làm được trong 10 phút sau khi bạn đăng nhập.
-          </p>
+          <ReauthNotice />
         )}
 
         {error && (

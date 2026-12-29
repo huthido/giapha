@@ -44,6 +44,20 @@ export const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || '';
 export const FACEBOOK_APP_ID      = process.env.FACEBOOK_APP_ID      || '';
 export const FACEBOOK_APP_SECRET  = process.env.FACEBOOK_APP_SECRET  || '';
 
+// Xác thực lại với Google/Facebook trước thao tác nhạy cảm của quản trị viên không có mật khẩu
+// (xem lib/reauth). Mặc định CHẶT: nhà cung cấp phải xác nhận người dùng vừa đăng nhập, không có
+// bằng chứng thì từ chối. Đặt OAUTH_REAUTH_STRICT=false để chấp nhận một vòng đăng nhập lại không
+// có bằng chứng — chỉ dùng tạm khi ứng dụng Google chưa bật được "Session age claims", vì khi đó
+// người ngồi vào máy còn phiên Google/Facebook sẽ vượt qua được bước xác nhận.
+function parseBoolean(name: string, fallback: boolean): boolean {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return fallback;
+  if (raw === 'true' || raw === '1') return true;
+  if (raw === 'false' || raw === '0') return false;
+  throw new Error(`${name} phải là true hoặc false, nhận được: "${raw}"`);
+}
+export const OAUTH_REAUTH_STRICT = parseBoolean('OAUTH_REAUTH_STRICT', true);
+
 // Garage (S3-compatible) — optional; if set, images are stored in Garage instead of local disk
 export const GARAGE_ENDPOINT   = process.env.GARAGE_ENDPOINT   || '';
 export const GARAGE_REGION     = process.env.GARAGE_REGION     || 'garage';

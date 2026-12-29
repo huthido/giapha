@@ -23,15 +23,19 @@ export const passwordLimiter = rateLimit({
   legacyHeaders: false,
   keyGenerator: (req) => (req as AuthRequest).userId as string,
   // Chỉ đếm lần thất bại: thao tác thành công không ăn vào hạn mức (quản trị viên đặt lại mật khẩu
-  // cho nhiều người liên tiếp không bị chặn oan). Lần bị từ chối vì phiên đăng nhập đã cũ cũng
-  // không đếm: đó không phải một lần đoán mật khẩu, và người dùng phải đăng nhập lại rồi thử tiếp.
+  // cho nhiều người liên tiếp không bị chặn oan). Lần bị từ chối vì chưa xác thực lại với
+  // Google/Facebook cũng không đếm: đó không phải một lần đoán mật khẩu, và người dùng phải xác
+  // thực lại rồi thử tiếp.
   skipSuccessfulRequests: true,
   requestWasSuccessful: (_req, res) => res.statusCode < 400 || res.locals.notAPasswordGuess === true,
   message: { error: 'Quá nhiều lần thử, vui lòng thử lại sau ít phút' },
 });
 
-/** Tài khoản không có mật khẩu phải vừa đăng nhập trong khoảng này mới được làm thao tác nhạy cảm. */
-export const RECENT_LOGIN_WINDOW_S = 10 * 60;
+/** Sau khi xác thực lại với Google/Facebook, tài khoản không có mật khẩu được làm thao tác nhạy cảm trong khoảng này. */
+export const REAUTH_WINDOW_S = 10 * 60;
+
+/** Đồng hồ lệch nhẹ giữa lúc ký và lúc kiểm (cùng một máy chủ, nên chỉ cần rất nhỏ). */
+const REAUTH_FUTURE_TOLERANCE_S = 5;
 
 /**
  * Xác nhận lại danh tính trước một thao tác nhạy cảm của quản trị viên (đặt lại mật khẩu người
@@ -40,13 +44,12 @@ export const RECENT_LOGIN_WINDOW_S = 10 * 60;
  *
  *  - Tài khoản có mật khẩu: phải gửi đúng mật khẩu của chính mình (`supplied`). Người chỉ cầm
  *    được phiên admin (máy bỏ quên, token lộ) không làm được các thao tác này.
- *  - Tài khoản chỉ đăng nhập bằng Google/Facebook không có mật khẩu để hỏi: phiên phải vừa được
- *    cấp trong RECENT_LOGIN_WINDOW_S. Với loại tài khoản này token chỉ được cấp khi đăng nhập qua
- *    nhà cung cấp, nên một token bị lộ từ trước không tự làm mới được.
- *    GIỚI HẠN ĐÃ BIẾT: cách này KHÔNG chặn được người ngồi vào máy bỏ quên khi trình duyệt còn
- *    đăng nhập Google/Facebook — họ đăng nhập lại ứng dụng là có token mới mà nhà cung cấp không
- *    hỏi lại mật khẩu. Muốn chặn phải có luồng xác thực lại riêng (Google `max_age` + kiểm
- *    `auth_time`, Facebook `auth_type=reauthenticate`), hiện chưa làm.
+ *  - Tài khoản chỉ đăng nhập bằng Google/Facebook không có mật khẩu để hỏi: phiên phải vừa xác
+ *    thực lại với nhà cung cấp trong REAUTH_WINDOW_S (token mang dấu `ra`, chỉ luồng xác thực lại
+ *    cấp — xem lib/reauth). Đăng nhập lại bình thường KHÔNG đủ: trình duyệt còn phiên
+ *    Google/Facebook thì nhà cung cấp cho qua mà không hỏi gì, nên người ngồi vào máy bỏ quên
+ *    cũng làm được; token bị lộ cũng không tự có được dấu này.
+ *    Mức bảo vệ của bước này bằng mức nhà cung cấp xác nhận được, xem giới hạn ghi ở lib/reauth.
  */
 export async function confirmOwnIdentity(req: AuthRequest, res: Response, supplied: unknown): Promise<boolean> {
   const row = db.prepare('SELECT password FROM users WHERE id = ?').get(req.userId) as { password: string } | undefined;
@@ -56,13 +59,13 @@ export async function confirmOwnIdentity(req: AuthRequest, res: Response, suppli
   }
 
   if (!hasPasswordLogin(row.password)) {
-    const age = req.tokenIssuedAt === undefined ? Infinity : Date.now() / 1000 - req.tokenIssuedAt;
-    if (age <= RECENT_LOGIN_WINDOW_S) return true;
+    const age = req.tokenReauthAt === undefined ? Infinity : Date.now() / 1000 - req.tokenReauthAt;
+    if (age >= -REAUTH_FUTURE_TOLERANCE_S && age <= REAUTH_WINDOW_S) return true;
     res.locals.notAPasswordGuess = true;
     res.status(403).json({
       error: 'Tài khoản của bạn đăng nhập bằng Google/Facebook nên không có mật khẩu để xác nhận. '
-        + `Hãy đăng xuất, đăng nhập lại rồi thực hiện thao tác này trong vòng ${RECENT_LOGIN_WINDOW_S / 60} phút.`,
-      code: 'recent_login_required',
+        + `Hãy bấm "Xác thực lại" rồi thực hiện thao tác này trong vòng ${REAUTH_WINDOW_S / 60} phút.`,
+      code: 'reauth_required',
     });
     return false;
   }

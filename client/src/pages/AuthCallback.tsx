@@ -4,6 +4,7 @@ import { api, SESSION_LOAD_TIMEOUT_MS, timeoutSignal } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../components/ui/Toast';
 import { takePendingInvite } from '../lib/pendingInvite';
+import { reauthErrorMessage } from '../lib/reauth';
 import type { User } from '../types';
 
 /** Câu lý do để ghép vào thông báo; yêu cầu bị huỷ vì quá giờ thì nói rõ là máy chủ chậm. */
@@ -12,7 +13,9 @@ function reasonOf(err: unknown): string {
   return err instanceof Error && err.message ? err.message : 'Lỗi không xác định';
 }
 
-// Trang trung gian: nhận token từ OAuth redirect, lưu vào localStorage rồi chuyển trang
+// Trang trung gian: nhận token từ OAuth redirect, lưu vào localStorage rồi chuyển trang.
+// Cũng là nơi luồng xác thực lại (lib/reauth) quay về: `reauth=1` kèm token mới khi thành công,
+// `reauth_error=<mã>` khi không thành. Cả hai đều đưa người dùng về trang Quản trị, nơi họ bấm nút.
 export function AuthCallback() {
   const [params] = useSearchParams();
   const { login, logout } = useAuth();
@@ -33,7 +36,19 @@ export function AuthCallback() {
     // đăng nhập này nên lấy ra là xoá, DÙ đăng nhập thành hay hỏng: để sót lại thì người đăng nhập
     // sau trên cùng máy sẽ vô tình nhận lời mời của người khác. Hỏng ở bước nào cũng đưa về trang
     // lời mời để tự thử lại.
-    const pendingInvite = takePendingInvite();
+    // Xác thực lại không dính tới lời mời nào, nhưng mã sót lại vẫn phải xoá vì cùng lý do.
+    const takenInvite = takePendingInvite();
+    const reauthError = params.get('reauth_error');
+    const isReauth = params.get('reauth') === '1';
+
+    if (reauthError) {
+      // Phiên đăng nhập đang có vẫn nguyên: chỉ báo lý do rồi về lại nơi bấm xác thực
+      showToast(reauthErrorMessage(reauthError), 'error');
+      navigate('/admin', { replace: true });
+      return;
+    }
+
+    const pendingInvite = isReauth ? null : takenInvite;
     const invitePage = pendingInvite ? `/join?token=${encodeURIComponent(pendingInvite)}` : null;
 
     if (error || !token) {
@@ -49,6 +64,7 @@ export function AuthCallback() {
     const finish = async () => {
       // Lưu token tạm để gọi /auth/me. Mọi bước chờ máy chủ ở trang này đều có giới hạn thời
       // gian: trang chỉ có vòng quay, treo là người dùng không còn lối ra.
+      const previousToken = localStorage.getItem('giapha_token');
       localStorage.setItem('giapha_token', token);
       let user: User;
       const meTimeout = timeoutSignal(SESSION_LOAD_TIMEOUT_MS);
@@ -56,6 +72,13 @@ export function AuthCallback() {
         user = await api.get<User>('/auth/me', meTimeout.signal);
       } catch (err) {
         console.error('[auth] Đăng nhập qua Google/Facebook: không tải được thông tin tài khoản', err);
+        if (isReauth && previousToken) {
+          // Xác thực lại hỏng ở bước cuối: trả lại phiên đang dùng thay vì đăng xuất người dùng
+          localStorage.setItem('giapha_token', previousToken);
+          showToast(`Chưa xác thực lại được: ${reasonOf(err)}`, 'error');
+          navigate('/admin', { replace: true });
+          return;
+        }
         // Qua logout() chứ không xoá thẳng localStorage: AuthProvider có thể đang chờ tải người
         // dùng theo chính token này, phải được báo để gỡ màn chờ.
         logout();
@@ -70,6 +93,11 @@ export function AuthCallback() {
 
       login(token, user);
 
+      if (isReauth) {
+        showToast('Đã xác thực lại. Bạn có 10 phút để thực hiện thao tác.', 'success');
+        navigate('/admin', { replace: true });
+        return;
+      }
       if (!pendingInvite || !invitePage) {
         navigate('/', { replace: true });
         return;
