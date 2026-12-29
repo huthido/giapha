@@ -2,7 +2,8 @@ import { createContext, useContext, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { io, Socket } from 'socket.io-client';
 import { useAuth } from './AuthContext';
-import { api } from '../lib/api';
+import { api, FAMILY_REQUIRED_EVENT } from '../lib/api';
+import type { User } from '../types';
 
 interface SocketContextType {
   socket: Socket | null;
@@ -28,7 +29,8 @@ export function SocketProvider({ children }: { children: ReactNode }) {
     s.on('user-offline', (id: string) => setOnlineUsers(prev => { const n = new Set(prev); n.delete(id); return n; }));
 
     // Có hai trường hợp socket.io KHÔNG tự nối lại (s.active === false):
-    //  - server chủ động ngắt ('io server disconnect'): mật khẩu vừa được đổi ở nơi khác;
+    //  - server chủ động ngắt ('io server disconnect'): mật khẩu vừa được đổi ở nơi khác, hoặc
+    //    mình vừa bị gỡ khỏi gia đình đang mở / gia đình đó vừa bị xoá;
     //  - server từ chối ngay lúc bắt tay (connect_error từ middleware): máy này đang ngủ hoặc mất
     //    mạng lúc mật khẩu bị đổi nên không nhận được lệnh ngắt, tới khi nối lại thì token đã bị thu hồi.
     // Khi đó hỏi lại server xem phiên còn hiệu lực không — hết thì api.ts đưa về trang đăng nhập,
@@ -42,8 +44,15 @@ export function SocketProvider({ children }: { children: ReactNode }) {
 
     const recheckSession = () => {
       if (disposed || s.connected) return;
-      api.get('/auth/me')
-        .then(() => { if (!disposed && !s.connected) s.connect(); })
+      api.get<User>('/auth/me')
+        .then(me => {
+          if (disposed) return;
+          // Bị ngắt vì không còn ở gia đình đang mở (bị gỡ, hoặc gia đình bị xoá): báo để
+          // AuthContext hỏi lại phiên và đưa về trang "Gia đình của tôi", thay vì để nguyên màn
+          // hình của một gia đình mình không còn xem được.
+          if (!me.family_id) window.dispatchEvent(new Event(FAMILY_REQUIRED_EVENT));
+          if (!s.connected) s.connect();
+        })
         .catch(err => {
           // Phiên hết hiệu lực thì api.ts đã đăng xuất và cleanup bên dưới huỷ lần thử kế tiếp
           console.error('[socket] Mất kết nối realtime và chưa kiểm lại được phiên đăng nhập, sẽ thử lại', err);

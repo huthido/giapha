@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
-import { Shield, ShieldOff, Search, Trash2, ChevronDown, ChevronUp, Baby, KeyRound } from 'lucide-react';
+import type { FormEvent } from 'react';
+import { Shield, ShieldOff, Search, Trash2, ChevronDown, ChevronUp, Baby, KeyRound, UserMinus, Pencil } from 'lucide-react';
 import { AppLayout } from '../components/layout/AppLayout';
 import { Avatar } from '../components/ui/Avatar';
 import { api } from '../lib/api';
@@ -9,6 +10,9 @@ import { formatDate } from '../lib/utils';
 import { ResetPasswordModal } from '../components/auth/ResetPasswordModal';
 import { GrantAdminModal } from '../components/auth/GrantAdminModal';
 import { DeleteMemberModal } from '../components/auth/DeleteMemberModal';
+import { RemoveMemberModal } from '../components/auth/RemoveMemberModal';
+
+const FAMILY_NAME_MAX = 80; // khớp FAMILY_NAME_MAX của server (lib/families.ts)
 
 interface Member {
   id: string;
@@ -29,19 +33,28 @@ interface Member {
   has_password?: number;
   /** 0 khi hồ sơ chưa có đăng nhập riêng (người tạo còn thay mặt). */
   has_login?: number;
+  /**
+   * 0 khi tài khoản còn ở gia đình khác: quản trị viên của gia đình này không đặt lại mật khẩu,
+   * không xoá hẳn tài khoản đó được (việc đó chạm tới gia đình kia), chỉ gỡ khỏi gia đình này.
+   */
+  only_this_family?: number;
 }
 
-function MemberRow({ member, isSelf, adminCount, onRevokeAdmin, onGrantAdmin, onDelete, onResetPassword }: {
+function MemberRow({ member, isSelf, adminCount, onRevokeAdmin, onGrantAdmin, onDelete, onRemove, onResetPassword }: {
   member: Member;
   isSelf: boolean;
   adminCount: number;
   onRevokeAdmin: (id: string) => void;
   onGrantAdmin: (member: Member) => void;
   onDelete: (member: Member) => void;
+  onRemove: (member: Member) => void;
   onResetPassword: (member: Member) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const isLastAdmin = member.role === 'admin' && adminCount <= 1;
+  const inOtherFamily = member.only_this_family === 0;
+  // Hồ sơ chưa có đăng nhập chỉ tồn tại trên cây của gia đình này: không "gỡ" được, chỉ xoá
+  const hasLogin = member.has_login !== 0;
 
   return (
     <div className="bg-white dark:bg-gray-900 border border-gray-100 dark:border-gray-800 rounded-2xl overflow-hidden">
@@ -86,7 +99,7 @@ function MemberRow({ member, isSelf, adminCount, onRevokeAdmin, onGrantAdmin, on
             </button>
           )}
 
-          {!isSelf && !!member.has_password && (
+          {!isSelf && !!member.has_password && !inOtherFamily && (
             <button onClick={() => onResetPassword(member)}
               title="Đặt lại mật khẩu" aria-label={`Đặt lại mật khẩu cho ${member.name}`}
               className="p-1.5 text-gray-400 hover:text-amber-600 dark:hover:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 rounded-lg transition-colors">
@@ -94,7 +107,15 @@ function MemberRow({ member, isSelf, adminCount, onRevokeAdmin, onGrantAdmin, on
             </button>
           )}
 
-          {!isSelf && (
+          {!isSelf && hasLogin && (
+            <button onClick={() => onRemove(member)} disabled={isLastAdmin}
+              title={isLastAdmin ? 'Phải có ít nhất 1 admin' : 'Gỡ khỏi gia đình'} aria-label={`Gỡ ${member.name} khỏi gia đình`}
+              className="p-1.5 text-gray-400 hover:text-amber-600 dark:hover:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 rounded-lg transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
+              <UserMinus size={14} />
+            </button>
+          )}
+
+          {!isSelf && !inOtherFamily && (
             <button onClick={() => onDelete(member)} title="Xoá tài khoản" aria-label={`Xoá tài khoản ${member.name}`}
               className="p-1.5 text-gray-300 dark:text-gray-600 hover:text-red-500 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition-colors">
               <Trash2 size={14} />
@@ -113,9 +134,57 @@ function MemberRow({ member, isSelf, adminCount, onRevokeAdmin, onGrantAdmin, on
           {member.address    && <span>📍 {member.address}</span>}
           <span className="text-gray-400 dark:text-gray-600">Tham gia: {formatDate(member.created_at)}</span>
           {member.managed_by && member.has_login === 0 && <span className="text-blue-400">Tài khoản được quản lý</span>}
+          {inOtherFamily && (
+            <span className="col-span-full text-gray-400 dark:text-gray-500">
+              Tài khoản này còn ở gia đình khác: bạn chỉ gỡ được khỏi gia đình này, không đặt lại mật khẩu hay xoá tài khoản được.
+            </span>
+          )}
         </div>
       )}
     </div>
+  );
+}
+
+/** Đổi tên gia đình đang mở (chỉ quản trị viên của gia đình thấy trang này). */
+function FamilyNameForm() {
+  const { user, updateUser } = useAuth();
+  const { showToast } = useToast();
+  const [name, setName] = useState(user?.family_name ?? '');
+  const [saving, setSaving] = useState(false);
+  const unchanged = name.trim() === (user?.family_name ?? '');
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!user || saving || unchanged || !name.trim()) return;
+    setSaving(true);
+    try {
+      const saved = await api.put<{ id: string; name: string }>('/families/current', { name: name.trim() });
+      updateUser({
+        ...user,
+        family_name: saved.name,
+        families: user.families?.map(f => (f.id === saved.id ? { ...f, name: saved.name } : f)),
+      });
+      setName(saved.name);
+      showToast('Đã đổi tên gia đình', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không đổi được tên gia đình', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <form onSubmit={save} className="mb-5 p-4 bg-white dark:bg-gray-900 border border-gray-100 dark:border-gray-800 rounded-2xl">
+      <label htmlFor="family-name" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5">Tên gia đình</label>
+      <div className="flex gap-2">
+        <input id="family-name" value={name} onChange={e => setName(e.target.value)} maxLength={FAMILY_NAME_MAX} required
+          className="flex-1 min-w-0 px-3 py-2 border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-100 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-400" />
+        <button type="submit" disabled={saving || unchanged || !name.trim()}
+          className="shrink-0 flex items-center gap-1.5 px-3 py-2 bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white text-sm font-medium rounded-xl">
+          <Pencil size={13} /> {saving ? 'Đang lưu…' : 'Đổi tên'}
+        </button>
+      </div>
+    </form>
   );
 }
 
@@ -129,6 +198,7 @@ export function Admin() {
   const [resetTarget, setResetTarget] = useState<Member | null>(null);
   const [grantTarget, setGrantTarget] = useState<Member | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Member | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<Member | null>(null);
 
   useEffect(() => {
     api.get<Member[]>('/users')
@@ -159,6 +229,7 @@ export function Admin() {
   return (
     <AppLayout title="Quản lý thành viên">
       <div className="px-4 sm:px-6 py-5 sm:py-6 max-w-3xl mx-auto">
+        <FamilyNameForm />
 
         {/* Toolbar */}
         <div className="flex flex-wrap items-center gap-3 mb-4">
@@ -192,7 +263,7 @@ export function Admin() {
             {filtered.map(m => (
               <MemberRow key={m.id} member={m} isSelf={m.id === user?.id} adminCount={adminCount}
                 onRevokeAdmin={revokeAdmin} onGrantAdmin={setGrantTarget}
-                onDelete={setDeleteTarget} onResetPassword={setResetTarget} />
+                onDelete={setDeleteTarget} onRemove={setRemoveTarget} onResetPassword={setResetTarget} />
             ))}
           </div>
         )}
@@ -202,6 +273,8 @@ export function Admin() {
         onGranted={id => setRole(id, 'admin')} />
       <DeleteMemberModal member={deleteTarget} onClose={() => setDeleteTarget(null)}
         onDeleted={id => setMembers(prev => prev.filter(m => m.id !== id))} />
+      <RemoveMemberModal member={removeTarget} familyName={user?.family_name ?? ''} onClose={() => setRemoveTarget(null)}
+        onRemoved={id => setMembers(prev => prev.filter(m => m.id !== id))} />
     </AppLayout>
   );
 }

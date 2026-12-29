@@ -1,8 +1,24 @@
+/** Một gia đình mà người đang đăng nhập là thành viên, kèm vai trò của họ ở đó. */
+export interface FamilySummary {
+  id: string;
+  name: string;
+  role: 'admin' | 'member';
+}
+
 export interface User {
   id: string;
   name: string;
   email?: string;
-  role?: 'admin' | 'member';
+  /** Vai trò trong GIA ĐÌNH ĐANG MỞ (quyền admin tính theo từng gia đình); null khi chưa mở gia đình nào. */
+  role?: 'admin' | 'member' | null;
+  /** Các trường gia đình chỉ có ở người đang đăng nhập (/auth/me, đăng nhập, đăng ký). */
+  /** Gia đình đang mở của phiên này; null khi tài khoản chưa ở gia đình nào. */
+  family_id?: string | null;
+  family_name?: string | null;
+  /** Mọi gia đình người này đang là thành viên. */
+  families?: FamilySummary[];
+  /** 1 khi là quản trị máy chủ (xem danh sách gia đình, xoá gia đình; không xem được nội dung). */
+  is_server_admin?: number;
   avatar: string | null;
   cover_photo: string | null;
   bio: string | null;
@@ -105,7 +121,8 @@ export interface Conversation {
   last_message_at: string | null;
   last_sender_id: string | null;
   unread_count: number;
-  members: Pick<User, 'id' | 'name' | 'avatar'>[];
+  /** in_family = 0: người này đã rời / bị gỡ khỏi gia đình, không còn đọc tin hay nhận cuộc gọi được. */
+  members: (Pick<User, 'id' | 'name' | 'avatar'> & { in_family?: number })[];
 }
 
 export interface Album {

@@ -7,6 +7,13 @@ function getToken(): string | null {
 /** Phát trên `window` khi server báo phiên đăng nhập không còn hiệu lực; AuthContext nghe để đăng xuất. */
 export const SESSION_EXPIRED_EVENT = 'giapha:session-expired';
 
+/**
+ * Phát trên `window` khi server từ chối vì phiên này không mở gia đình nào (tài khoản chưa có gia
+ * đình, hoặc vừa bị gỡ khỏi gia đình đang mở); AuthContext nghe để hỏi lại phiên, rồi các route
+ * đưa người dùng về trang "Gia đình của tôi".
+ */
+export const FAMILY_REQUIRED_EVENT = 'giapha:family-required';
+
 const hasField = (body: unknown, key: string, value?: string): boolean =>
   typeof body === 'object' && body !== null && key in body
   && (value === undefined || (body as Record<string, unknown>)[key] === value);
@@ -73,6 +80,9 @@ async function request<T>(path: string, options: RequestInit = {}, tokenOverride
     if (res.status === 401 && token && hasField(body, 'code', 'session_expired') && getToken() === token) {
       localStorage.removeItem('giapha_token');
       window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+    }
+    if (res.status === 403 && token && hasField(body, 'code', 'family_required') && getToken() === token) {
+      window.dispatchEvent(new Event(FAMILY_REQUIRED_EVENT));
     }
     throw new ApiError(message || httpErrorMessage(res.status), res.status);
   }

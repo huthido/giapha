@@ -1,7 +1,17 @@
 import { createContext, useContext, useState, useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
-import type { User } from '../types';
-import { api, SESSION_EXPIRED_EVENT, SESSION_LOAD_TIMEOUT_MS, timeoutSignal } from '../lib/api';
+import type { FamilySummary, User } from '../types';
+import { api, FAMILY_REQUIRED_EVENT, SESSION_EXPIRED_EVENT, SESSION_LOAD_TIMEOUT_MS, timeoutSignal } from '../lib/api';
+
+/** Phần thông tin gia đình server trả kèm token mới (đổi gia đình, tạo gia đình, nhận lời mời). */
+export interface FamilySession {
+  token: string;
+  family_id: string | null;
+  family_name: string | null;
+  role: 'admin' | 'member' | null;
+  families: FamilySummary[];
+  is_server_admin: number;
+}
 
 interface AuthContextType {
   user: User | null;
@@ -17,20 +27,40 @@ interface AuthContextType {
   retrySession: () => void;
   /** Lần hỏi lại do người dùng bấm đang chạy (để khoá nút và báo "đang thử"). */
   retrying: boolean;
+  /**
+   * Hỏi lại server thông tin phiên (vd. sau khi nhận lời mời vào một gia đình). Trả về người dùng
+   * mới nhất; ném lỗi nếu hỏi không được.
+   */
+  refreshSession: () => Promise<User>;
+  /**
+   * Mở một gia đình khác mà mình là thành viên. Gia đình đang mở nằm trong token, nên đổi gia đình
+   * là nhận token mới rồi TẢI LẠI TRANG: không để sót dữ liệu của gia đình cũ trong bộ nhớ, và kết
+   * nối realtime mở lại theo gia đình mới. Chỉ trả về khi thất bại (ném lỗi).
+   */
+  switchFamily: (familyId: string) => Promise<void>;
+  /** Tạo gia đình mới (mình là quản trị viên đầu tiên) rồi mở nó, như switchFamily. */
+  createFamily: (name: string) => Promise<void>;
+  /** Dùng token mới server vừa cấp cho một gia đình (sau khi nhận lời mời) rồi tải lại trang ở `path`. */
+  adoptFamilySession: (session: FamilySession, path?: string) => void;
 }
 
 
 const AuthContext = createContext<AuthContextType | null>(null);
 
-/** Id người dùng ghi trong JWT (chỉ để so sánh ở client, không phải để tin), null nếu không đọc được. */
-function tokenUserId(token: string): string | null {
+/** Một trường chuỗi trong JWT (chỉ để so sánh ở client, không phải để tin), null nếu không đọc được. */
+function tokenClaim(token: string | null, claim: 'userId' | 'fid'): string | null {
+  if (!token) return null;
   try {
-    const payload = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))) as { userId?: unknown };
-    return typeof payload.userId === 'string' ? payload.userId : null;
+    const payload = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))) as Record<string, unknown>;
+    const value = payload[claim];
+    return typeof value === 'string' ? value : null;
   } catch {
     return null; // token không đúng dạng: coi như của người khác, server sẽ là bên quyết định
   }
 }
+
+/** Id người dùng ghi trong JWT. */
+const tokenUserId = (token: string): string | null => tokenClaim(token, 'userId');
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
@@ -51,6 +81,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const userRef = useRef<User | null>(null);
   useEffect(() => { userRef.current = user; }, [user]);
+  // Token mà tab này đang chạy, để nhận ra tab khác vừa đổi gia đình
+  const tokenRef = useRef<string | null>(token);
+  useEffect(() => { tokenRef.current = token; }, [token]);
+  const reloadRef = useRef<() => void>(() => {});
 
   // Hỏi server xem token đang lưu thuộc về ai: lúc mở trang, và mỗi khi tab khác đổi phiên.
   useEffect(() => {
@@ -104,6 +138,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setRetrying(true);
       loadUser(current, 0);
     };
+    // Hỏi lại lặng lẽ (không bật trạng thái "đang thử lại" của màn chờ)
+    reloadRef.current = () => {
+      const current = localStorage.getItem('giapha_token');
+      if (current) loadUser(current, 0);
+    };
+
+    // Server báo phiên này không mở gia đình nào trong khi giao diện vẫn tưởng là có (vừa bị gỡ
+    // khỏi gia đình, hoặc gia đình vừa bị xoá): hỏi lại phiên để các route đưa về trang "Gia đình
+    // của tôi". Đã biết là không có gia đình thì thôi, khỏi hỏi lặp.
+    const onFamilyRequired = () => { if (userRef.current?.family_id) reloadRef.current(); };
+    window.addEventListener(FAMILY_REQUIRED_EVENT, onFamilyRequired);
 
     const stored = localStorage.getItem('giapha_token');
     if (stored) loadUser(stored, 0);
@@ -116,6 +161,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearTimeout(retryTimer);
       setLoadError(null);
       const next = localStorage.getItem('giapha_token');
+      // Tab khác vừa ĐỔI GIA ĐÌNH (cùng người, token mang gia đình khác): mọi gọi API của tab này
+      // đã sang gia đình mới trong khi màn hình còn dữ liệu của gia đình cũ → tải lại cả trang.
+      const previous = tokenRef.current;
+      if (next && previous && tokenUserId(next) === tokenUserId(previous)
+        && tokenClaim(next, 'fid') !== tokenClaim(previous, 'fid')) {
+        window.location.reload();
+        return;
+      }
       setToken(next);
       if (!next) { setUser(null); setLoading(false); return; }
       // Token của NGƯỜI KHÁC (tab kia đăng xuất rồi đăng nhập tài khoản khác): mọi gọi API của tab
@@ -125,7 +178,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       loadUser(next, 0);
     };
     window.addEventListener('storage', onStorage);
-    return () => { window.removeEventListener('storage', onStorage); clearTimeout(retryTimer); loadSeq += 1; };
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener(FAMILY_REQUIRED_EVENT, onFamilyRequired);
+      clearTimeout(retryTimer);
+      loadSeq += 1;
+    };
   }, []);
 
   const login = (t: string, u: User) => {
@@ -148,8 +206,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const updateUser = (u: User) => setUser(u);
 
+  const refreshSession = async (): Promise<User> => {
+    const expected = localStorage.getItem('giapha_token');
+    const fresh = await api.get<User>('/auth/me');
+    // Phiên đã đổi trong lúc chờ (đăng xuất, tab khác đăng nhập người khác): không ghi đè
+    if (localStorage.getItem('giapha_token') === expected) setUser(fresh);
+    return fresh;
+  };
+
+  const adoptFamilySession = (session: FamilySession, path = '/') => {
+    localStorage.setItem('giapha_token', session.token);
+    window.location.assign(path);
+  };
+
+  const switchFamily = async (familyId: string): Promise<void> => {
+    adoptFamilySession(await api.post<FamilySession>('/auth/switch-family', { family_id: familyId }));
+  };
+
+  const createFamily = async (name: string): Promise<void> => {
+    adoptFamilySession(await api.post<FamilySession>('/families', { name }));
+  };
+
   return (
-    <AuthContext.Provider value={{ user, token, login, logout, updateUser, loading, loadError, retrySession, retrying }}>
+    <AuthContext.Provider value={{
+      user, token, login, logout, updateUser, loading, loadError, retrySession, retrying,
+      refreshSession, switchFamily, createFamily, adoptFamilySession,
+    }}>
       {children}
     </AuthContext.Provider>
   );

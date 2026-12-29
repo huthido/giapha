@@ -27,10 +27,26 @@ export function reauthExpiresAt(token: string | null): number | null {
   }
 }
 
+/** Các trang có thao tác đòi xác thực lại; xác thực xong người dùng được đưa về đúng trang đã bấm. */
+const REAUTH_PAGES = ['/admin', '/server-admin'] as const;
+const RETURN_KEY = 'giapha_reauth_return';
+
 /** Xin máy chủ một lượt xác thực lại rồi chuyển cả trang sang nhà cung cấp. Ném lỗi nếu máy chủ từ chối. */
 export async function beginReauth(provider: OAuthProvider): Promise<void> {
   const { url } = await api.post<{ url: string }>('/auth/reauth/start', { provider });
+  // sessionStorage: chỉ của tab này và còn nguyên khi tab đi sang nhà cung cấp rồi quay về
+  sessionStorage.setItem(RETURN_KEY, window.location.pathname);
   window.location.assign(url);
+}
+
+/**
+ * Trang để quay về sau khi xác thực lại (lấy ra là xoá). Chỉ nhận đúng các trang trong
+ * REAUTH_PAGES, không đi theo một đường dẫn bất kỳ nằm trong bộ nhớ trình duyệt.
+ */
+export function takeReauthReturn(): string {
+  const saved = sessionStorage.getItem(RETURN_KEY);
+  sessionStorage.removeItem(RETURN_KEY);
+  return REAUTH_PAGES.find(page => page === saved) ?? '/admin';
 }
 
 /** Câu báo cho mã lỗi máy chủ gửi về trang /auth/callback khi xác thực lại không thành. */

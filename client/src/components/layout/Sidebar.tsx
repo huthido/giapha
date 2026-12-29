@@ -1,5 +1,6 @@
+import { useEffect } from 'react';
 import { NavLink } from 'react-router-dom';
-import { Home, GitBranch, MessageCircle, Image, CalendarDays, LogOut, Shield, KeyRound } from 'lucide-react';
+import { Home, GitBranch, MessageCircle, Image, CalendarDays, LogOut, Shield, KeyRound, ArrowLeftRight, Server } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { Avatar } from '../ui/Avatar';
 import { ThemeToggle } from '../ui/ThemeToggle';
@@ -21,11 +22,28 @@ interface SidebarProps {
 }
 
 export function Sidebar({ open, onClose, collapsed, onChangePassword }: SidebarProps) {
-  const { user, logout } = useAuth();
-  const { onlineUsers } = useSocket();
-  const items = user?.role === 'admin'
-    ? [...navItems, { to: '/admin', icon: Shield, label: 'Quản lý' }]
-    : navItems;
+  const { user, logout, updateUser } = useAuth();
+  const { socket, onlineUsers } = useSocket();
+  const items = [
+    ...navItems,
+    ...(user?.role === 'admin' ? [{ to: '/admin', icon: Shield, label: 'Quản lý' }] : []),
+    ...(user?.is_server_admin ? [{ to: '/server-admin', icon: Server, label: 'Máy chủ' }] : []),
+  ];
+
+  // Quản trị viên vừa đổi tên gia đình đang mở: cập nhật tên trên thanh bên của mọi người
+  useEffect(() => {
+    if (!socket || !user) return;
+    const onRenamed = ({ id, name }: { id: string; name: string }) => {
+      if (id !== user.family_id) return;
+      updateUser({
+        ...user,
+        family_name: name,
+        families: user.families?.map(f => (f.id === id ? { ...f, name } : f)),
+      });
+    };
+    socket.on('family:renamed', onRenamed);
+    return () => { socket.off('family:renamed', onRenamed); };
+  }, [socket, user, updateUser]);
 
   return (
     <>
@@ -47,11 +65,19 @@ export function Sidebar({ open, onClose, collapsed, onChangePassword }: SidebarP
             <div className="w-9 h-9 bg-amber-500 rounded-xl flex items-center justify-center">
               <GitBranch size={20} className="text-white" />
             </div>
-            <div>
+            <div className="min-w-0">
               <h1 className="text-base font-bold text-gray-800 dark:text-gray-100">Gia Phả</h1>
-              <p className="text-xs text-gray-400 dark:text-gray-500">Kết nối gia đình</p>
+              <p className="text-xs text-gray-400 dark:text-gray-500 truncate" title={user?.family_name ?? undefined}>
+                {user?.family_name || 'Kết nối gia đình'}
+              </p>
             </div>
           </div>
+          {/* Gia đình đang mở nằm trong phiên đăng nhập: đổi gia đình, tạo gia đình mới ở trang riêng */}
+          <NavLink to="/welcome" onClick={onClose}
+            className="mt-3 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-gray-200 dark:border-gray-700 text-xs font-medium text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors">
+            <ArrowLeftRight size={13} />
+            {(user?.families?.length ?? 0) > 1 ? 'Đổi gia đình' : 'Gia đình của tôi'}
+          </NavLink>
         </div>
 
         <nav className="flex-1 p-3 overflow-y-auto">

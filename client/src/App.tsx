@@ -16,6 +16,8 @@ import { Admin } from './pages/Admin';
 import { AuthCallback } from './pages/AuthCallback';
 import { Join } from './pages/Join';
 import { SharedTree } from './pages/SharedTree';
+import { Welcome } from './pages/Welcome';
+import { ServerAdmin } from './pages/ServerAdmin';
 
 /**
  * Màn chờ trong lúc hỏi server xem token thuộc về ai. Hỏi không được (mất mạng, máy chủ lỗi) thì
@@ -50,10 +52,22 @@ function SessionLoading() {
   );
 }
 
+/** Chỉ cần đăng nhập, không cần đang mở gia đình nào (trang "Gia đình của tôi"). */
 function PrivateRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
   if (loading) return <SessionLoading />;
   return user ? <>{children}</> : <Navigate to="/login" replace />;
+}
+
+/**
+ * Mọi trang hiển thị dữ liệu của một gia đình. Tài khoản chưa ở gia đình nào (vừa đăng ký, vừa bị
+ * gỡ, gia đình vừa bị xoá) được đưa tới trang "Gia đình của tôi" để tạo gia đình hoặc mở link mời.
+ */
+function FamilyRoute({ children }: { children: React.ReactNode }) {
+  const { user, loading } = useAuth();
+  if (loading) return <SessionLoading />;
+  if (!user) return <Navigate to="/login" replace />;
+  return user.family_id ? <>{children}</> : <Navigate to="/welcome" replace />;
 }
 
 function PublicRoute({ children }: { children: React.ReactNode }) {
@@ -66,7 +80,15 @@ function AdminRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
   if (loading) return <SessionLoading />;
   if (!user) return <Navigate to="/login" replace />;
+  if (!user.family_id) return <Navigate to="/welcome" replace />;
   return user.role === 'admin' ? <>{children}</> : <Navigate to="/" replace />;
+}
+
+function ServerAdminRoute({ children }: { children: React.ReactNode }) {
+  const { user, loading } = useAuth();
+  if (loading) return <SessionLoading />;
+  if (!user) return <Navigate to="/login" replace />;
+  return user.is_server_admin ? <>{children}</> : <Navigate to="/" replace />;
 }
 
 function AppRoutes() {
@@ -74,13 +96,15 @@ function AppRoutes() {
     <Routes>
       <Route path="/login" element={<PublicRoute><Login /></PublicRoute>} />
       <Route path="/register" element={<PublicRoute><Register /></PublicRoute>} />
-      <Route path="/" element={<PrivateRoute><Feed /></PrivateRoute>} />
-      <Route path="/tree" element={<PrivateRoute><FamilyTree /></PrivateRoute>} />
-      <Route path="/chat" element={<PrivateRoute><Chat /></PrivateRoute>} />
-      <Route path="/profile/:userId" element={<PrivateRoute><Profile /></PrivateRoute>} />
-      <Route path="/albums" element={<PrivateRoute><Albums /></PrivateRoute>} />
-      <Route path="/events" element={<PrivateRoute><Events /></PrivateRoute>} />
+      <Route path="/" element={<FamilyRoute><Feed /></FamilyRoute>} />
+      <Route path="/tree" element={<FamilyRoute><FamilyTree /></FamilyRoute>} />
+      <Route path="/chat" element={<FamilyRoute><Chat /></FamilyRoute>} />
+      <Route path="/profile/:userId" element={<FamilyRoute><Profile /></FamilyRoute>} />
+      <Route path="/albums" element={<FamilyRoute><Albums /></FamilyRoute>} />
+      <Route path="/events" element={<FamilyRoute><Events /></FamilyRoute>} />
       <Route path="/admin" element={<AdminRoute><Admin /></AdminRoute>} />
+      <Route path="/welcome" element={<PrivateRoute><Welcome /></PrivateRoute>} />
+      <Route path="/server-admin" element={<ServerAdminRoute><ServerAdmin /></ServerAdminRoute>} />
       <Route path="/auth/callback" element={<AuthCallback />} />
       <Route path="/join" element={<Join />} />
       <Route path="/share/:token" element={<SharedTree />} />

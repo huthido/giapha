@@ -21,7 +21,9 @@ export function ChatHeader({ conversation, onAudioCall, onVideoCall, onBack }: C
 
   const displayName = other?.name || conversation.name || 'Nhóm';
   const displayAvatar = other?.avatar || conversation.avatar;
-  const isOnline = other ? onlineUsers.has(other.id) : false;
+  // Người kia đã rời / bị gỡ khỏi gia đình: không gọi được nữa
+  const otherLeft = other?.in_family === 0;
+  const isOnline = other && !otherLeft ? onlineUsers.has(other.id) : false;
 
   return (
     <div className="flex items-center justify-between px-4 py-3.5 min-h-[60px] bg-white dark:bg-gray-900 border-b border-gray-100 dark:border-gray-800">
@@ -37,11 +39,11 @@ export function ChatHeader({ conversation, onAudioCall, onVideoCall, onBack }: C
         <div>
           <p className="font-semibold text-sm text-gray-800 dark:text-gray-100">{displayName}</p>
           <p className="text-xs text-gray-400 dark:text-gray-500">
-            {isOnline ? 'Đang hoạt động' : 'Ngoại tuyến'}
+            {otherLeft ? 'Không còn ở trong gia đình' : isOnline ? 'Đang hoạt động' : 'Ngoại tuyến'}
           </p>
         </div>
       </div>
-      {other && (
+      {other && !otherLeft && (
         <div className="flex gap-1">
           <button onClick={onAudioCall}
             className="p-2.5 hover:bg-gray-100 dark:hover:bg-gray-800 active:bg-gray-100 rounded-xl text-gray-500 dark:text-gray-400 transition-colors min-w-[44px] min-h-[44px] flex items-center justify-center">

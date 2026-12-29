@@ -2,9 +2,10 @@ import { useEffect, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api, SESSION_LOAD_TIMEOUT_MS, timeoutSignal } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
+import type { FamilySession } from '../contexts/AuthContext';
 import { useToast } from '../components/ui/Toast';
 import { takePendingInvite } from '../lib/pendingInvite';
-import { reauthErrorMessage } from '../lib/reauth';
+import { reauthErrorMessage, takeReauthReturn } from '../lib/reauth';
 import type { User } from '../types';
 
 /** Câu lý do để ghép vào thông báo; yêu cầu bị huỷ vì quá giờ thì nói rõ là máy chủ chậm. */
@@ -15,7 +16,8 @@ function reasonOf(err: unknown): string {
 
 // Trang trung gian: nhận token từ OAuth redirect, lưu vào localStorage rồi chuyển trang.
 // Cũng là nơi luồng xác thực lại (lib/reauth) quay về: `reauth=1` kèm token mới khi thành công,
-// `reauth_error=<mã>` khi không thành. Cả hai đều đưa người dùng về trang Quản trị, nơi họ bấm nút.
+// `reauth_error=<mã>` khi không thành. Cả hai đều đưa người dùng về trang họ đã bấm nút (Quản lý
+// gia đình hoặc Quản trị máy chủ).
 export function AuthCallback() {
   const [params] = useSearchParams();
   const { login, logout } = useAuth();
@@ -40,11 +42,12 @@ export function AuthCallback() {
     const takenInvite = takePendingInvite();
     const reauthError = params.get('reauth_error');
     const isReauth = params.get('reauth') === '1';
+    const reauthPage = takeReauthReturn(); // lấy ra là xoá, dù lần này có phải xác thực lại hay không
 
     if (reauthError) {
       // Phiên đăng nhập đang có vẫn nguyên: chỉ báo lý do rồi về lại nơi bấm xác thực
       showToast(reauthErrorMessage(reauthError), 'error');
-      navigate('/admin', { replace: true });
+      navigate(reauthPage, { replace: true });
       return;
     }
 
@@ -80,7 +83,7 @@ export function AuthCallback() {
         console.error('[auth] Đăng nhập qua Google/Facebook: không tải được thông tin tài khoản', err);
         if (keepSession) {
           showToast(`Chưa xác thực lại được: ${reasonOf(err)}`, 'error');
-          navigate('/admin', { replace: true });
+          navigate(reauthPage, { replace: true });
           return;
         }
         // Qua logout() chứ không xoá thẳng localStorage: AuthProvider có thể đang chờ tải người
@@ -99,7 +102,7 @@ export function AuthCallback() {
 
       if (isReauth) {
         showToast('Đã xác thực lại. Bạn có 10 phút để thực hiện thao tác.', 'success');
-        navigate('/admin', { replace: true });
+        navigate(reauthPage, { replace: true });
         return;
       }
       if (!pendingInvite || !invitePage) {
@@ -108,8 +111,18 @@ export function AuthCallback() {
       }
       const inviteTimeout = timeoutSignal(SESSION_LOAD_TIMEOUT_MS);
       try {
-        await api.post(`/invites/accept/${pendingInvite}`, undefined, inviteTimeout.signal);
-        showToast('Đã kết nối theo lời mời', 'success');
+        // Nhận lời mời = vào gia đình của người mời. Gia đình đang mở nằm trong token nên server
+        // trả token mới của gia đình đó: dùng nó để mở đúng gia đình vừa vào.
+        const joined = await api.post<FamilySession>(`/invites/accept/${pendingInvite}`, undefined, inviteTimeout.signal);
+        login(joined.token, {
+          ...user,
+          role: joined.role,
+          family_id: joined.family_id,
+          family_name: joined.family_name,
+          families: joined.families,
+          is_server_admin: joined.is_server_admin,
+        });
+        showToast(joined.family_name ? `Bạn đã vào ${joined.family_name}` : 'Đã kết nối theo lời mời', 'success');
         navigate('/', { replace: true });
       } catch (err) {
         console.error('[auth] Đã đăng nhập nhưng chưa nhận được lời mời', err);

@@ -100,6 +100,8 @@ export function ChatWindow({ conversation, onBack }: ChatWindowProps) {
     ? conversation.members.find(m => m.id !== user?.id)
     : null;
   const displayName = other?.name || conversation.name || 'Nhóm';
+  // Chat riêng mà người kia đã rời / bị gỡ khỏi gia đình: tin gửi đi không tới ai (server cũng từ chối)
+  const otherLeft = other?.in_family === 0;
 
   const setInput = useCallback((next: string | ((prev: string) => string)) => {
     const prev = drafts.get(storeKey) ?? '';
@@ -300,12 +302,18 @@ export function ChatWindow({ conversation, onBack }: ChatWindowProps) {
         <div ref={bottomRef} />
       </div>
 
-      <ChatInput
-        value={input}
-        onChange={handleInput}
-        onSend={sendText}
-        onFiles={sendFiles}
-      />
+      {otherLeft ? (
+        <p className="px-4 py-4 pb-[max(1rem,env(safe-area-inset-bottom))] bg-white dark:bg-gray-900 border-t border-gray-100 dark:border-gray-800 text-center text-sm text-gray-500 dark:text-gray-400">
+          {displayName} không còn ở trong gia đình nên không nhận được tin nhắn.
+        </p>
+      ) : (
+        <ChatInput
+          value={input}
+          onChange={handleInput}
+          onSend={sendText}
+          onFiles={sendFiles}
+        />
+      )}
 
       <Lightbox src={lightbox} onClose={() => setLightbox(null)} />
     </div>
