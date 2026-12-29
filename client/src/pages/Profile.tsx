@@ -91,8 +91,13 @@ export function Profile() {
 
   const handleChat = async () => {
     if (!profile) return;
-    const conv = await api.post<{ id: string }>('/conversations', { type: 'direct', memberIds: [profile.id] });
-    navigate(`/chat?conv=${conv.id}`);
+    try {
+      const conv = await api.post<{ id: string }>('/conversations', { type: 'direct', memberIds: [profile.id] });
+      navigate(`/chat?conv=${conv.id}`);
+    } catch (err) {
+      console.error('[Profile] Không mở được cuộc trò chuyện', err);
+      showToast(`Không mở được cuộc trò chuyện với ${profile.name}: ${err instanceof Error ? err.message : 'lỗi không xác định'}`, 'error');
+    }
   };
 
   // Calls need a real conversation id (an empty one makes all calls share one room).
@@ -101,7 +106,10 @@ export function Profile() {
     try {
       const conv = await api.post<{ id: string }>('/conversations', { type: 'direct', memberIds: [profile.id] });
       callUser(profile.id, conv.id, type);
-    } catch (err) { showToast((err as Error).message, 'error'); }
+    } catch (err) {
+      console.error('[Profile] Không bắt đầu được cuộc gọi', err);
+      showToast(`Không bắt đầu được cuộc gọi: ${err instanceof Error ? err.message : 'lỗi không xác định'}`, 'error');
+    }
   };
 
   if (loading) {
