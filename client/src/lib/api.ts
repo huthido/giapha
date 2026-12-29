@@ -69,6 +69,20 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   }
 }
 
+/**
+ * Tín hiệu huỷ sau `ms` mili giây, cho các lần gọi mà người dùng đang đứng chờ ở màn hình tải
+ * (yêu cầu treo thì phải thành lỗi để có lối ra). Yêu cầu bị huỷ ném DOMException tên 'AbortError'.
+ * Gọi `cancel()` khi yêu cầu đã xong. Không dùng AbortSignal.timeout vì Safari cũ chưa có.
+ */
+export function timeoutSignal(ms: number): { signal: AbortSignal; cancel: () => void } {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  return { signal: controller.signal, cancel: () => clearTimeout(timer) };
+}
+
+/** Giới hạn chờ /auth/me lúc đang xác định ai đăng nhập. */
+export const SESSION_LOAD_TIMEOUT_MS = 15_000;
+
 export const api = {
   get: <T>(path: string, signal?: AbortSignal) => request<T>(path, signal ? { signal } : undefined),
   post: <T>(path: string, body?: object) =>

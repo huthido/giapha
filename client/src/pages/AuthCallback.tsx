@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { api } from '../lib/api';
+import { api, SESSION_LOAD_TIMEOUT_MS, timeoutSignal } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
 import type { User } from '../types';
 
@@ -21,8 +21,11 @@ export function AuthCallback() {
 
     // Lưu token tạm, fetch user info rồi login
     localStorage.setItem('giapha_token', token);
-    api.get<User>('/auth/me')
+    // Có giới hạn chờ: máy chủ treo thì về trang đăng nhập kèm báo lỗi, không quay "Đang đăng nhập" mãi
+    const timeout = timeoutSignal(SESSION_LOAD_TIMEOUT_MS);
+    api.get<User>('/auth/me', timeout.signal)
       .then(async user => {
+        timeout.cancel();
         // Nếu trước đó có pending invite (từ trang /join), tự động accept
         const pendingInvite = localStorage.getItem('pending_invite');
         if (pendingInvite) {
@@ -33,6 +36,7 @@ export function AuthCallback() {
         navigate('/', { replace: true });
       })
       .catch(err => {
+        timeout.cancel();
         console.error('[auth] Đăng nhập qua Google/Facebook: không tải được thông tin tài khoản', err);
         // Qua logout() chứ không xoá thẳng localStorage: AuthProvider có thể đang chờ tải người
         // dùng theo chính token này, phải được báo để gỡ màn chờ.

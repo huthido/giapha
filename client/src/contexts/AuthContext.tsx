@@ -1,7 +1,7 @@
 import { createContext, useContext, useState, useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import type { User } from '../types';
-import { api, SESSION_EXPIRED_EVENT } from '../lib/api';
+import { api, SESSION_EXPIRED_EVENT, SESSION_LOAD_TIMEOUT_MS, timeoutSignal } from '../lib/api';
 
 interface AuthContextType {
   user: User | null;
@@ -19,8 +19,6 @@ interface AuthContextType {
   retrying: boolean;
 }
 
-/** /auth/me treo quá lâu thì coi là hỏng, để màn chờ không đứng yên vô hạn. */
-const SESSION_LOAD_TIMEOUT_MS = 15_000;
 
 const AuthContext = createContext<AuthContextType | null>(null);
 
@@ -78,9 +76,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearTimeout(retryTimer);
       const seq = ++loadSeq;
       if (superseded(expected)) { setRetrying(false); return; }
-      const abort = new AbortController();
-      const timeout = setTimeout(() => abort.abort(), SESSION_LOAD_TIMEOUT_MS);
-      api.get<User>('/auth/me', abort.signal)
+      // /auth/me treo quá lâu thì coi là hỏng, để màn chờ không đứng yên vô hạn
+      const timeout = timeoutSignal(SESSION_LOAD_TIMEOUT_MS);
+      api.get<User>('/auth/me', timeout.signal)
         .then(u => {
           if (seq !== loadSeq || superseded(expected)) return;
           setUser(u);
@@ -96,7 +94,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           retryTimer = setTimeout(() => loadUser(expected, attempt + 1), Math.min(2000 * 2 ** attempt, 30_000));
         })
         .finally(() => {
-          clearTimeout(timeout);
+          timeout.cancel();
           if (seq === loadSeq) setRetrying(false);
         });
     };
