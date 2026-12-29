@@ -10,7 +10,7 @@ import {
 } from '../config';
 import fs from 'fs';
 import { DB_BACKUP_KEEP } from '../config';
-import { BACKUP_DIR, listBackups } from './backup';
+import { BACKUP_DIR, latestBackup } from './backup';
 
 const OK  = '✓';
 const ERR = '✗';
@@ -44,9 +44,16 @@ function checkBackups(): void {
     return;
   }
   try {
-    const names = listBackups();
-    const latest = names.length > 0 ? `bản mới nhất ${names[names.length - 1]}` : 'chưa có bản nào, sẽ tạo ngay';
-    line(OK, 'Sao lưu DB', `${BACKUP_DIR} — ${latest}, giữ ${DB_BACKUP_KEEP} bản`);
+    const latest = latestBackup();
+    if (latest && latest.ageDays >= 2) {
+      // Bản mới nhất đã cũ: hoặc máy chủ vừa tắt lâu, hoặc sao lưu đang hỏng. Không được báo ✓,
+      // kẻo người vận hành tưởng sao lưu vẫn chạy và chỉ biết lúc cần khôi phục.
+      line(ERR, 'Sao lưu DB', `${BACKUP_DIR} — bản mới nhất ${latest.name} đã ${latest.ageDays} ngày tuổi. `
+        + 'Sẽ thử sao lưu ngay; nếu máy chủ không tắt suốt thời gian đó thì sao lưu đang hỏng, hãy tìm dòng [backup] trong log');
+      return;
+    }
+    const detail = latest ? `bản mới nhất ${latest.name}` : 'chưa có bản nào, sẽ tạo ngay';
+    line(OK, 'Sao lưu DB', `${BACKUP_DIR} — ${detail}, giữ ${DB_BACKUP_KEEP} bản`);
   } catch (e: any) {
     line(ERR, 'Sao lưu DB', `không đọc được ${BACKUP_DIR}: ${e.message}`);
   }

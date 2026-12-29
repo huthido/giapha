@@ -42,6 +42,19 @@ export function listBackups(): string[] {
 }
 
 /**
+ * Bản mới nhất và số ngày (UTC) từ ngày của nó tới hôm nay; null nếu chưa có bản nào.
+ * 0 là bản của hôm nay, 1 là của hôm qua. Từ 2 trở lên nghĩa là ít nhất một ngày đã không có bản.
+ */
+export function latestBackup(now: Date = new Date()): { name: string; ageDays: number } | null {
+  const names = listBackups();
+  if (names.length === 0) return null;
+  const name = names[names.length - 1];
+  const day = Date.parse(`${name.slice('giapha-'.length, -'.db'.length)}T00:00:00Z`);
+  const today = Date.parse(`${now.toISOString().slice(0, 10)}T00:00:00Z`);
+  return { name, ageDays: Math.round((today - day) / 86_400_000) };
+}
+
+/**
  * Đưa bản sao về dạng một file tự đứng được rồi kiểm tra toàn vẹn. Bản sao thừa hưởng chế độ WAL
  * của DB gốc; để nguyên thì mỗi lần mở nó lại sinh file -wal/-shm bên cạnh.
  */
@@ -112,6 +125,16 @@ export async function backupIfDue(keep: number = DB_BACKUP_KEEP): Promise<string
   }
 }
 
+function describeLatestForLog(): string {
+  try {
+    const latest = latestBackup();
+    if (!latest) return 'CHƯA CÓ bản sao lưu nào.';
+    return `Bản tốt gần nhất: ${latest.name} (${latest.ageDays} ngày trước).`;
+  } catch (err) {
+    return `Không đọc được thư mục sao lưu (${(err as Error).message}).`;
+  }
+}
+
 async function runScheduled(): Promise<void> {
   try {
     const name = await backupIfDue();
@@ -120,8 +143,9 @@ async function runScheduled(): Promise<void> {
       console.log(`[backup] Đã sao lưu ${name} (${sizeKb} KB), đang giữ ${listBackups().length} bản`);
     }
   } catch (err) {
-    // Không làm sập server vì sao lưu hỏng; lần kiểm tra sau một giờ sẽ thử lại
-    console.error('[backup] Sao lưu thất bại, sẽ thử lại sau một giờ', err);
+    // Không làm sập server vì sao lưu hỏng; lần kiểm tra sau một giờ sẽ thử lại.
+    // Ghi kèm bản tốt gần nhất: đọc một dòng log là biết đã mất bao nhiêu ngày sao lưu.
+    console.error(`[backup] Sao lưu thất bại, sẽ thử lại sau một giờ. ${describeLatestForLog()}`, err);
   }
 }
 
