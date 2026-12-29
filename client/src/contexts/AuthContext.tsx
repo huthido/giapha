@@ -118,6 +118,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       api.get<User>('/auth/me', timeout.signal)
         .then(u => {
           if (seq !== loadSeq || superseded(expected)) return;
+          // Máy chủ vừa trả lời là phiên của tài khoản này còn sống: nếu có một yêu cầu đặt mật
+          // khẩu mới "chưa rõ kết quả" trước đó thì nó đã không đổi mật khẩu (đổi là phiên bị thu
+          // hồi), hoặc phiên này đã nhận token mới. Lời nhắc ở màn hình đăng nhập hết việc.
+          forgetPasswordMaybeChanged(u.email);
           setUser(u);
           setLoadError(null);
           setLoading(false);
