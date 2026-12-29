@@ -7,7 +7,7 @@ import db from '../db/database';
 import { signJWT, verifyJWT, requireAdmin, AuthRequest } from '../middleware/auth';
 import { asyncHandler } from '../lib/safe';
 import { isManagedEmail } from '../lib/relations';
-import { hasPasswordLogin, passwordLimiter, ownPasswordError } from '../lib/passwords';
+import { hasPasswordLogin, passwordLimiter, confirmOwnIdentity } from '../lib/passwords';
 
 const router = Router();
 
@@ -173,9 +173,9 @@ router.post('/change-password', verifyJWT, passwordLimiter, asyncHandler(async (
 
 // POST /auth/reset-password — quản trị viên đặt mật khẩu mới cho một thành viên quên mật khẩu
 // (hoặc bị người khác đổi mất). Mọi phiên của thành viên đó hết hiệu lực; họ được nhắc tự đổi lại.
-// Quản trị viên phải nhập mật khẩu của chính mình (xem ownPasswordError), để người chỉ cầm được
-// phiên admin không đặt lại được mật khẩu người khác. Cấp quyền admin (PUT /users/:id/role) hỏi
-// cùng mật khẩu đó, nên không vòng qua được bằng cách tự cấp quyền cho một tài khoản khác.
+// Quản trị viên phải xác nhận lại danh tính (xem confirmOwnIdentity), để người chỉ cầm được phiên
+// admin không đặt lại được mật khẩu người khác. Cấp quyền admin (PUT /users/:id/role) đòi cùng
+// bước xác nhận đó, nên không vòng qua được bằng cách tự cấp quyền cho một tài khoản khác.
 router.post('/reset-password', verifyJWT, requireAdmin, passwordLimiter, asyncHandler(async (req: AuthRequest, res: Response): Promise<void> => {
   const { user_id, new_password, admin_password } = req.body ?? {};
   if (typeof user_id !== 'string' || !user_id) {
@@ -191,11 +191,7 @@ router.post('/reset-password', verifyJWT, requireAdmin, passwordLimiter, asyncHa
     res.status(400).json({ error: 'Hãy dùng mục "Đổi mật khẩu" để đổi mật khẩu của chính bạn' });
     return;
   }
-  const denied = await ownPasswordError(req.userId, admin_password);
-  if (denied) {
-    res.status(400).json({ error: denied });
-    return;
-  }
+  if (!(await confirmOwnIdentity(req, res, admin_password))) return;
   const target = db.prepare('SELECT id, password FROM users WHERE id = ?').get(user_id) as { id: string; password: string } | undefined;
   if (!target) {
     res.status(404).json({ error: 'Không tìm thấy thành viên' });

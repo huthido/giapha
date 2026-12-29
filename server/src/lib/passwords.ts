@@ -1,4 +1,5 @@
 import bcrypt from 'bcryptjs';
+import type { Response } from 'express';
 import rateLimit from 'express-rate-limit';
 import db from '../db/database';
 import type { AuthRequest } from '../middleware/auth';
@@ -22,23 +23,54 @@ export const passwordLimiter = rateLimit({
   legacyHeaders: false,
   keyGenerator: (req) => (req as AuthRequest).userId as string,
   // Chỉ đếm lần thất bại: thao tác thành công không ăn vào hạn mức (quản trị viên đặt lại mật khẩu
-  // cho nhiều người liên tiếp không bị chặn oan).
+  // cho nhiều người liên tiếp không bị chặn oan). Lần bị từ chối vì phiên đăng nhập đã cũ cũng
+  // không đếm: đó không phải một lần đoán mật khẩu, và người dùng phải đăng nhập lại rồi thử tiếp.
   skipSuccessfulRequests: true,
+  requestWasSuccessful: (_req, res) => res.statusCode < 400 || res.locals.notAPasswordGuess === true,
   message: { error: 'Quá nhiều lần thử, vui lòng thử lại sau ít phút' },
 });
 
+/** Tài khoản không có mật khẩu phải vừa đăng nhập trong khoảng này mới được làm thao tác nhạy cảm. */
+export const RECENT_LOGIN_WINDOW_S = 10 * 60;
+
 /**
- * Xác nhận lại danh tính trước một thao tác nhạy cảm của quản trị viên: so `supplied` với mật khẩu
- * của chính `userId`. Trả về câu lỗi để gửi cho client, hoặc null nếu được phép đi tiếp.
+ * Xác nhận lại danh tính trước một thao tác nhạy cảm của quản trị viên (đặt lại mật khẩu người
+ * khác, cấp quyền admin, xoá tài khoản). Trả về true nếu được đi tiếp; nếu không thì ĐÃ gửi phản
+ * hồi lỗi, nơi gọi chỉ việc return.
  *
- * Mục đích: người chỉ cầm được phiên admin (máy bỏ quên, token lộ) không làm được các thao tác
- * dẫn tới chiếm tài khoản người khác. Giới hạn đã biết: admin chỉ đăng nhập bằng Google/Facebook
- * không có mật khẩu để hỏi, nên được đi tiếp mà không xác nhận.
+ * Mục đích: người chỉ cầm được phiên admin (máy bỏ quên, token lộ) không làm được các thao tác này.
+ *  - Tài khoản có mật khẩu: phải gửi đúng mật khẩu của chính mình (`supplied`).
+ *  - Tài khoản chỉ đăng nhập bằng Google/Facebook không có mật khẩu để hỏi: phiên phải vừa được
+ *    cấp trong RECENT_LOGIN_WINDOW_S. Với loại tài khoản này token chỉ được cấp khi đăng nhập qua
+ *    nhà cung cấp, nên token mới nghĩa là người dùng vừa chứng minh được mình với Google/Facebook;
+ *    phiên bị lấy cắp từ trước thì không tự làm mới được.
  */
-export async function ownPasswordError(userId: string | undefined, supplied: unknown): Promise<string | null> {
-  const row = db.prepare('SELECT password FROM users WHERE id = ?').get(userId) as { password: string } | undefined;
-  if (!row) return 'Không tìm thấy người dùng';
-  if (!hasPasswordLogin(row.password)) return null;
-  if (typeof supplied !== 'string' || !supplied) return 'Hãy nhập mật khẩu của bạn để xác nhận';
-  return (await bcrypt.compare(supplied, row.password)) ? null : 'Mật khẩu của bạn không đúng';
+export async function confirmOwnIdentity(req: AuthRequest, res: Response, supplied: unknown): Promise<boolean> {
+  const row = db.prepare('SELECT password FROM users WHERE id = ?').get(req.userId) as { password: string } | undefined;
+  if (!row) {
+    res.status(404).json({ error: 'Không tìm thấy người dùng' });
+    return false;
+  }
+
+  if (!hasPasswordLogin(row.password)) {
+    const age = req.tokenIssuedAt === undefined ? Infinity : Date.now() / 1000 - req.tokenIssuedAt;
+    if (age <= RECENT_LOGIN_WINDOW_S) return true;
+    res.locals.notAPasswordGuess = true;
+    res.status(403).json({
+      error: 'Tài khoản của bạn đăng nhập bằng Google/Facebook nên không có mật khẩu để xác nhận. '
+        + `Hãy đăng xuất, đăng nhập lại rồi thực hiện thao tác này trong vòng ${RECENT_LOGIN_WINDOW_S / 60} phút.`,
+      code: 'recent_login_required',
+    });
+    return false;
+  }
+
+  if (typeof supplied !== 'string' || !supplied) {
+    res.status(400).json({ error: 'Hãy nhập mật khẩu của bạn để xác nhận' });
+    return false;
+  }
+  if (!(await bcrypt.compare(supplied, row.password))) {
+    res.status(400).json({ error: 'Mật khẩu của bạn không đúng' });
+    return false;
+  }
+  return true;
 }

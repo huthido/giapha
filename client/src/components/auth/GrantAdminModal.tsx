@@ -20,7 +20,7 @@ export function GrantAdminModal({ member, onClose, onGranted }: Props) {
   const [adminPassword, setAdminPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  // Admin chỉ đăng nhập bằng Google/Facebook không có mật khẩu để xác nhận
+  // Admin chỉ đăng nhập bằng Google/Facebook không có mật khẩu: server đòi phiên vừa đăng nhập
   const needsAdminPassword = !!user?.has_password;
 
   const close = () => {
@@ -68,6 +68,13 @@ export function GrantAdminModal({ member, onClose, onGranted }: Props) {
             <input id="ga-admin" type="password" value={adminPassword} onChange={e => setAdminPassword(e.target.value)}
               autoComplete="current-password" required autoFocus className={inputClass} />
           </div>
+        )}
+
+        {!needsAdminPassword && (
+          <p className="text-xs text-gray-500 dark:text-gray-400">
+            Tài khoản của bạn đăng nhập bằng Google/Facebook nên không có mật khẩu để xác nhận:
+            thao tác này chỉ làm được trong 10 phút sau khi bạn đăng nhập.
+          </p>
         )}
 
         {error && (

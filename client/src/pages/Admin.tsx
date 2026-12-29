@@ -8,6 +8,7 @@ import { useToast } from '../components/ui/Toast';
 import { formatDate } from '../lib/utils';
 import { ResetPasswordModal } from '../components/auth/ResetPasswordModal';
 import { GrantAdminModal } from '../components/auth/GrantAdminModal';
+import { DeleteMemberModal } from '../components/auth/DeleteMemberModal';
 
 interface Member {
   id: string;
@@ -34,7 +35,7 @@ function MemberRow({ member, isSelf, adminCount, onRevokeAdmin, onGrantAdmin, on
   adminCount: number;
   onRevokeAdmin: (id: string) => void;
   onGrantAdmin: (member: Member) => void;
-  onDelete: (id: string, name: string) => void;
+  onDelete: (member: Member) => void;
   onResetPassword: (member: Member) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -92,7 +93,7 @@ function MemberRow({ member, isSelf, adminCount, onRevokeAdmin, onGrantAdmin, on
           )}
 
           {!isSelf && (
-            <button onClick={() => onDelete(member.id, member.name)}
+            <button onClick={() => onDelete(member)} title="Xoá tài khoản" aria-label={`Xoá tài khoản ${member.name}`}
               className="p-1.5 text-gray-300 dark:text-gray-600 hover:text-red-500 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition-colors">
               <Trash2 size={14} />
             </button>
@@ -125,6 +126,7 @@ export function Admin() {
   const [filter, setFilter] = useState<'all' | 'admin' | 'member'>('all');
   const [resetTarget, setResetTarget] = useState<Member | null>(null);
   const [grantTarget, setGrantTarget] = useState<Member | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Member | null>(null);
 
   useEffect(() => {
     api.get<Member[]>('/users')
@@ -138,21 +140,13 @@ export function Admin() {
   const setRole = (id: string, role: 'admin' | 'member') =>
     setMembers(prev => prev.map(m => m.id === id ? { ...m, role } : m));
 
-  // Cấp quyền admin đi qua GrantAdminModal (phải nhập lại mật khẩu); thu hồi thì làm ngay.
+  // Cấp quyền admin và xoá tài khoản đi qua hộp thoại riêng (phải nhập lại mật khẩu); thu hồi
+  // quyền thì làm ngay.
   const revokeAdmin = async (id: string) => {
     try {
       await api.put(`/users/${id}/role`, { role: 'member' });
       setRole(id, 'member');
       showToast('Đã thu hồi quyền admin', 'success');
-    } catch (e) { showToast((e as Error).message, 'error'); }
-  };
-
-  const deleteMember = async (id: string, name: string) => {
-    if (!confirm(`Xóa tài khoản "${name}"? Thao tác này không thể hoàn tác.`)) return;
-    try {
-      await api.delete(`/users/${id}`);
-      setMembers(prev => prev.filter(m => m.id !== id));
-      showToast(`Đã xóa tài khoản ${name}`, 'success');
     } catch (e) { showToast((e as Error).message, 'error'); }
   };
 
@@ -196,7 +190,7 @@ export function Admin() {
             {filtered.map(m => (
               <MemberRow key={m.id} member={m} isSelf={m.id === user?.id} adminCount={adminCount}
                 onRevokeAdmin={revokeAdmin} onGrantAdmin={setGrantTarget}
-                onDelete={deleteMember} onResetPassword={setResetTarget} />
+                onDelete={setDeleteTarget} onResetPassword={setResetTarget} />
             ))}
           </div>
         )}
@@ -204,6 +198,8 @@ export function Admin() {
       <ResetPasswordModal member={resetTarget} onClose={() => setResetTarget(null)} />
       <GrantAdminModal member={grantTarget} onClose={() => setGrantTarget(null)}
         onGranted={id => setRole(id, 'admin')} />
+      <DeleteMemberModal member={deleteTarget} onClose={() => setDeleteTarget(null)}
+        onDeleted={id => setMembers(prev => prev.filter(m => m.id !== id))} />
     </AppLayout>
   );
 }

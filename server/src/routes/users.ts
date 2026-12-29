@@ -5,7 +5,7 @@ import { verifyJWT, requireAdmin, isAdmin, AuthRequest } from '../middleware/aut
 import { upload, processImage } from '../middleware/upload';
 import { asyncHandler } from '../lib/safe';
 import { isManagedEmail } from '../lib/relations';
-import { passwordLimiter, ownPasswordError } from '../lib/passwords';
+import { passwordLimiter, confirmOwnIdentity } from '../lib/passwords';
 
 const router = Router();
 
@@ -129,7 +129,9 @@ router.get('/', verifyJWT, (req: AuthRequest, res: Response): void => {
   res.json(users);
 });
 
-router.delete('/:id', verifyJWT, requireAdmin, (req: AuthRequest, res: Response): void => {
+// Xoá tài khoản không hoàn tác được, nên quản trị viên phải xác nhận lại danh tính (mật khẩu của
+// chính mình gửi trong `admin_password`, xem confirmOwnIdentity) như khi đặt lại mật khẩu hay cấp quyền.
+router.delete('/:id', verifyJWT, requireAdmin, passwordLimiter, asyncHandler(async (req: AuthRequest, res: Response): Promise<void> => {
   if (req.params.id === req.userId) {
     res.status(400).json({ error: 'Không thể xóa tài khoản của chính mình' }); return;
   }
@@ -139,6 +141,7 @@ router.delete('/:id', verifyJWT, requireAdmin, (req: AuthRequest, res: Response)
     const adminCount = (db.prepare("SELECT COUNT(*) as n FROM users WHERE role='admin'").get() as { n: number }).n;
     if (adminCount <= 1) { res.status(400).json({ error: 'Không thể xóa admin cuối cùng' }); return; }
   }
+  if (!(await confirmOwnIdentity(req, res, req.body?.admin_password))) return;
   // Nhiều bảng có `created_by ... ON DELETE CASCADE`: xoá thẳng một người sẽ xoá luôn
   // hội thoại (kèm tin nhắn của MỌI người trong đó), sự kiện gia đình và nhánh do họ tạo.
   // Chuyển quyền sở hữu các thứ dùng chung đó trước khi xoá.
@@ -165,8 +168,9 @@ router.delete('/:id', verifyJWT, requireAdmin, (req: AuthRequest, res: Response)
     db.prepare('UPDATE users SET managed_by = ? WHERE managed_by = ?').run(adminId, targetId);
     db.prepare('DELETE FROM users WHERE id = ?').run(targetId);
   })();
+  console.log(`[auth] Quản trị viên ${adminId} đã xoá tài khoản ${targetId}`);
   res.json({ ok: true });
-});
+}));
 
 /**
  * Thu hồi quyền admin không hỏi mật khẩu nên không được dính hạn mức nhập sai mật khẩu: nếu không,
@@ -201,8 +205,7 @@ router.put('/:id/role', verifyJWT, requireAdmin, limitWhenGrantingAdmin, asyncHa
   }
 
   if (role === 'admin' && target.role !== 'admin') {
-    const denied = await ownPasswordError(req.userId, admin_password);
-    if (denied) { res.status(400).json({ error: denied }); return; }
+    if (!(await confirmOwnIdentity(req, res, admin_password))) return;
   }
 
   db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, req.params.id);

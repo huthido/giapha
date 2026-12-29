@@ -5,6 +5,8 @@ import db from '../db/database';
 
 export interface AuthRequest extends Request {
   userId?: string;
+  /** Thời điểm token của yêu cầu này được cấp (giây kể từ epoch), tức lần đăng nhập gần nhất của phiên. */
+  tokenIssuedAt?: number;
 }
 
 /** True if the user holds the global admin role (can edit any member's data). */
@@ -31,18 +33,21 @@ export function extractToken(req: Request): string | null {
   return null;
 }
 
-interface TokenPayload { userId?: unknown; tv?: unknown }
+interface TokenPayload { userId?: unknown; tv?: unknown; iat?: unknown }
+
+export interface VerifiedToken { userId: string; issuedAt: number | null }
 
 const tokenVersionOf = (userId: string): number | undefined =>
   (db.prepare('SELECT token_version FROM users WHERE id = ?').get(userId) as { token_version: number } | undefined)
     ?.token_version;
 
 /**
- * Trả về id người dùng nếu token còn dùng được, ngược lại `null`: chữ ký sai, hết hạn, tài khoản
- * không còn, hoặc token được cấp trước lần đổi mật khẩu gần nhất (số `tv` trong token lệch với
- * `users.token_version`). Token cấp trước khi có cơ chế này không mang `tv`, coi như 0.
+ * Trả về chủ nhân và thời điểm cấp của token nếu token còn dùng được, ngược lại `null`: chữ ký
+ * sai, hết hạn, tài khoản không còn, hoặc token được cấp trước lần đổi mật khẩu gần nhất (số `tv`
+ * trong token lệch với `users.token_version`). Token cấp trước khi có cơ chế này không mang `tv`,
+ * coi như 0.
  */
-export function userIdFromToken(token: string): string | null {
+export function verifyToken(token: string): VerifiedToken | null {
   let payload: TokenPayload;
   try {
     payload = jwt.verify(token, JWT_SECRET) as TokenPayload;
@@ -53,19 +58,26 @@ export function userIdFromToken(token: string): string | null {
   const current = tokenVersionOf(payload.userId);
   if (current === undefined) return null;
   const tv = typeof payload.tv === 'number' ? payload.tv : 0;
-  return tv === current ? payload.userId : null;
+  if (tv !== current) return null;
+  return { userId: payload.userId, issuedAt: typeof payload.iat === 'number' ? payload.iat : null };
+}
+
+/** Như verifyToken nhưng chỉ lấy id người dùng (cho /uploads và socket). */
+export function userIdFromToken(token: string): string | null {
+  return verifyToken(token)?.userId ?? null;
 }
 
 export function verifyJWT(req: AuthRequest, res: Response, next: NextFunction): void {
   const token = extractToken(req);
   if (!token) { res.status(401).json({ error: 'Bạn chưa đăng nhập' }); return; }
-  const userId = userIdFromToken(token);
-  if (!userId) {
+  const verified = verifyToken(token);
+  if (!verified) {
     // `code` để client phân biệt với các lỗi 401 khác (vd. sai mật khẩu link chia sẻ) và đưa về trang đăng nhập
     res.status(401).json({ error: 'Phiên đăng nhập đã hết hạn, hãy đăng nhập lại', code: 'session_expired' });
     return;
   }
-  req.userId = userId;
+  req.userId = verified.userId;
+  req.tokenIssuedAt = verified.issuedAt ?? undefined;
   next();
 }
 
