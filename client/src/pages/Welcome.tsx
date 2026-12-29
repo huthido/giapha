@@ -37,12 +37,14 @@ export function Welcome() {
 
   // Thông tin gia đình trong bộ nhớ có thể đã cũ (vừa nhận lời mời ở trang khác, vừa bị gỡ khỏi
   // một gia đình): hỏi lại một lần khi vào trang. Hỏi không được thì cứ dùng thông tin đang có.
-  // Bị đưa tới đây vì "chưa có gia đình" mà hoá ra đã có (vừa nhận lời mời xong): vào thẳng trang chủ.
+  // Bị đưa tới đây vì "chưa có gia đình" mà hoá ra đã có (vừa nhận lời mời xong): vào thẳng trang
+  // chủ bằng cách TẢI LẠI trang, để kết nối realtime (mở từ lúc chưa có gia đình) mở lại theo gia
+  // đình vừa vào.
   useEffect(() => {
     const cameWithoutFamily = !user?.family_id;
     let left = false;
     refreshSession()
-      .then(fresh => { if (!left && cameWithoutFamily && fresh.family_id) navigate('/', { replace: true }); })
+      .then(fresh => { if (!left && cameWithoutFamily && fresh.family_id) window.location.replace('/'); })
       .catch(err => console.error('[welcome] Chưa làm mới được danh sách gia đình', err));
     return () => { left = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- chỉ hỏi một lần lúc vào trang

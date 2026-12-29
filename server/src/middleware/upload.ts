@@ -100,25 +100,34 @@ export async function processImage(tmpPath: string, preset: ImagePreset): Promis
   const key     = `${path.basename(tmpPath, '.tmp')}.webp`;
   const outPath = path.join(UPLOAD_DIR, key);
 
+  // Đọc file tạm vào bộ nhớ rồi xoá nó NGAY, sau đó mới đưa dữ liệu cho sharp. libvips giữ file
+  // đầu vào mở (bộ đệm của nó, và cả khi giải mã hỏng giữa chừng); trên Windows file đang mở
+  // không xoá được nên .tmp nằm lại. File tối đa 20MB (giới hạn của multer) nên đọc cả vào bộ nhớ
+  // là chấp nhận được. Không đọc được file tạm là lỗi phía server: ném nguyên (500 có log).
+  let input: Buffer;
+  try {
+    input = await fs.promises.readFile(tmpPath);
+  } finally {
+    removeQuietly(tmpPath);
+  }
+
   let webpBuffer: Buffer;
   try {
-    webpBuffer = await sharp(tmpPath)
+    webpBuffer = await sharp(input)
       .rotate()
       .resize(w, h, { fit, withoutEnlargement: true })
       .webp({ quality: q })
       .toBuffer();
   } catch (err) {
     // Chỉ lỗi GIẢI MÃ ảnh (file hỏng, không đúng định dạng, quá lớn) mới là lỗi của người gửi
-    // (400, thông báo dễ hiểu). Mọi lỗi khác (hết bộ nhớ, hết file descriptor, không có quyền đọc,
-    // file tạm biến mất) là lỗi phía server: ném nguyên để error handler chung ghi log và trả 500.
-    const badImage = fs.existsSync(tmpPath) && BAD_IMAGE.test((err as Error)?.message ?? '');
-    removeQuietly(tmpPath);
-    if (!badImage) throw err;
+    // (400, thông báo dễ hiểu). Mọi lỗi khác (hết bộ nhớ…) là lỗi phía server: ném nguyên để
+    // error handler chung ghi log và trả 500.
+    const message = (err as Error)?.message ?? '';
+    if (!BAD_IMAGE.test(message) || SERVER_FAULT.test(message)) throw err;
     console.warn('[upload] ảnh không đọc được:', (err as Error).message);
     throw new UserInputError('Có ảnh không đọc được hoặc không đúng định dạng');
   }
 
-  removeQuietly(tmpPath); // xóa file .tmp dù upload local hay Garage
 
   if (garageEnabled && s3) {
     await s3.send(new PutObjectCommand({
@@ -140,8 +149,15 @@ export async function processImage(tmpPath: string, preset: ImagePreset): Promis
   return `/uploads/${key}`;
 }
 
-/** Thông báo của sharp / libvips khi dữ liệu ảnh không giải mã được. */
-const BAD_IMAGE = /unsupported image format|corrupt|premature end|truncated|exceeds pixel limit|bad seek|not a known file format|invalid (?:image|png|jpeg|gif|webp)/i;
+/**
+ * Thông báo của sharp / libvips khi DỮ LIỆU ảnh không giải mã được. libvips ghi tên bộ giải mã ở
+ * đầu câu ("pngload: libspng read error", "VipsJpeg: premature end of JPEG image", "webp: unable
+ * to parse image"), sharp thêm "Input file has corrupt header" / "contains unsupported image
+ * format" — đã chạy thử với PNG, JPEG, WebP bị cắt cụt và bị làm hỏng.
+ */
+const BAD_IMAGE = /\b(?:png|jpe?g|webp|gif|heif|tiff|svg)\w*load\w*:|\b(?:VipsJpeg|vipspng|webp|gif|libspng|libpng|nsgif):|Input (?:file|buffer) (?:has corrupt header|contains unsupported image format)|exceeds pixel limit|premature end|corrupt|truncated/i;
+/** Dấu hiệu sự cố phía máy chủ dù câu lỗi có mang tên bộ giải mã: không đổ cho ảnh của người gửi. */
+const SERVER_FAULT = /out of memory|unable to open|permission denied|no such file|too many open files/i;
 
 function removeQuietly(filePath: string): void {
   try {

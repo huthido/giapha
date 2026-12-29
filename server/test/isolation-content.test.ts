@@ -238,6 +238,28 @@ describe('ảnh hỏng', () => {
     await settle(300);
     assert.deepEqual(fs.readdirSync(server.uploadDir).sort(), filesBefore);
   });
+
+  test('ảnh thật bị cắt cụt (tải dở) cũng là 400 chứ không phải lỗi máy chủ', async () => {
+    // Phần đầu file còn đúng nên qua được bước nhận dạng; chỉ hỏng khi giải mã
+    const noise = { raw: { width: 200, height: 200, channels: 3 as const } };
+    const pixels = Buffer.from(Array.from({ length: 200 * 200 * 3 }, (_, i) => (i * 7919) % 251));
+    const whole = {
+      png: await sharp(pixels, noise).png().toBuffer(),
+      jpeg: await sharp(pixels, noise).jpeg().toBuffer(),
+      webp: await sharp(pixels, noise).webp().toBuffer(),
+    };
+    const filesBefore = fs.readdirSync(server.uploadDir).sort();
+    for (const [kind, bytes] of Object.entries(whole)) {
+      const form = new FormData();
+      const half = new Uint8Array(bytes.subarray(0, Math.floor(bytes.length / 2)));
+      form.append('media', new Blob([half], { type: `image/${kind}` }), `cut.${kind}`);
+      form.append('content', 'bài kèm ảnh tải dở');
+      const res = await expectStatus(server, 400, 'POST', '/api/posts', { as: w.A.member, form });
+      assert.match(res.body.error, /không đọc được/, `ảnh ${kind} cắt cụt`);
+    }
+    await settle(300);
+    assert.deepEqual(fs.readdirSync(server.uploadDir).sort(), filesBefore);
+  });
 });
 
 describe('trong một gia đình', () => {
