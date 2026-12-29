@@ -39,6 +39,7 @@ export function Profile() {
   const isMyProfileAsAdmin = !isMe && me?.role === 'admin' && !!profile?.managed_by && profile.managed_by === me.id;
   const isEditable = isMe || isManagedByMe || isMyProfileAsAdmin;
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState<FormData>({ name: '', bio: '', date_of_birth: '', death_date: '', phone: '', address: '', gender: '', hometown: '', occupation: '' });
   const [activeTab, setActiveTab] = useState<'posts' | 'photos'>('posts');
@@ -51,13 +52,19 @@ export function Profile() {
   useEffect(() => {
     if (!userId) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- reset loading khi chuyển sang profile khác
-    setLoading(true);
+    setLoading(true); setLoadError('');
     api.get<User & { posts: Post[] }>(`/users/${userId}`)
       .then(data => {
         const { posts: ps, ...u } = data;
         setProfile(u);
         setPosts(ps);
         setForm({ name: u.name, bio: u.bio || '', date_of_birth: u.date_of_birth || '', death_date: u.death_date || '', phone: u.phone || '', address: u.address || '', gender: u.gender || '', hometown: u.hometown || '', occupation: u.occupation || '' });
+      })
+      .catch((err: unknown) => {
+        // Bỏ hồ sơ đang hiện (của người xem trước đó) và nói rõ lý do: mất mạng không phải là
+        // "không tìm thấy người dùng"
+        setProfile(null);
+        setLoadError((err as Error).message);
       })
       .finally(() => setLoading(false));
   }, [userId]);
@@ -127,7 +134,7 @@ export function Profile() {
   if (!profile) {
     return (
       <AppLayout>
-        <div className="p-8 text-center text-gray-400 dark:text-gray-500">Không tìm thấy người dùng</div>
+        <div className="p-8 text-center text-gray-400 dark:text-gray-500">{loadError || 'Không tìm thấy người dùng'}</div>
       </AppLayout>
     );
   }

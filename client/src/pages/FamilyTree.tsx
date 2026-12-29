@@ -13,6 +13,7 @@ import { api } from '../lib/api';
 import { filterSubtree } from '../lib/familyLayout';
 import { formatYear } from '../lib/utils';
 import { useSocket } from '../contexts/SocketContext';
+import { useToast } from '../components/ui/Toast';
 import type { FamilyNode, Relationship, Branch } from '../types';
 
 export function FamilyTree() {
@@ -34,32 +35,44 @@ export function FamilyTree() {
   const [highlightUserId, setHighlightUserId] = useState<string | undefined>();
   const searchRef = useRef<HTMLDivElement>(null);
   const { socket } = useSocket();
+  const { showToast } = useToast();
   const loadingRef = useRef(false);
 
-  const loadTree = useCallback(async () => {
-    if (loadingRef.current) return;
+  /** Trả về false khi tải hỏng (đã tự báo lỗi), để nơi gọi khỏi báo thêm lần nữa. */
+  const loadTree = useCallback(async (): Promise<boolean> => {
+    if (loadingRef.current) return true;
     loadingRef.current = true;
+    let ok = true;
     try {
       const { nodes: ns, edges: es } = await api.get<{ nodes: FamilyNode[]; edges: Relationship[] }>('/family/tree');
       setNodes(ns); setEdges(es);
-    } catch { /* ignore network errors */ }
+    } catch (err) {
+      // Không báo thì trang hiện cây trống (hoặc cây cũ) như thể đó là dữ liệu thật
+      showToast(`Không tải được cây gia phả: ${(err as Error).message}`, 'error');
+      ok = false;
+    }
     loadingRef.current = false;
     setLoading(false);
-  }, []);
+    return ok;
+  }, [showToast]);
 
   const loadPendingCount = useCallback(async () => {
     try {
       const { received } = await api.get<{ received: unknown[] }>('/family/requests');
       setPendingCount(received.length);
-    } catch { /* ignore */ }
+    } catch { /* số trên chuông chỉ là phần phụ; mở hộp yêu cầu sẽ tải lại và báo lỗi nếu có */ }
   }, []);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    loadTree();
+    const treeLoaded = loadTree();
     loadPendingCount();
-    api.get<Branch[]>('/branches').then(setBranches).catch(() => {});
-  }, [loadTree, loadPendingCount]);
+    api.get<Branch[]>('/branches').then(setBranches)
+      .catch(async (err: unknown) => {
+        // Cây và nhánh thường hỏng cùng lúc (mất mạng): cây đã báo rồi thì không báo thêm
+        if (await treeLoaded) showToast(`Không tải được danh sách nhánh: ${(err as Error).message}`, 'error');
+      });
+  }, [loadTree, loadPendingCount, showToast]);
 
   useEffect(() => {
     if (!socket) return;

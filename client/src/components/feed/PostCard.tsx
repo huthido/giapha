@@ -54,7 +54,11 @@ export function PostCard({ post, onDelete }: PostCardProps) {
       try {
         const cs = await api.get<Comment[]>(`/posts/${post.id}/comments`);
         setComments(cs);
-      } catch {}
+      } catch (err) {
+        // Không mở phần bình luận: danh sách rỗng lúc này sẽ bị hiểu là chưa ai bình luận
+        showToast(`Không tải được bình luận: ${(err as Error).message}`, 'error');
+        return;
+      }
     }
     setShowComments(s => !s);
   };
@@ -64,7 +68,7 @@ export function PostCard({ post, onDelete }: PostCardProps) {
       const c = await api.post<Comment>(`/posts/${post.id}/comments`, { content: text });
       setComments(prev => [...prev, c]);
       setCommentCount(n => n + 1);
-    } catch (err: any) { showToast(err.message, 'error'); }
+    } catch (err) { showToast((err as Error).message, 'error'); }
   };
 
   const handleDelete = async () => {
@@ -72,7 +76,7 @@ export function PostCard({ post, onDelete }: PostCardProps) {
     try {
       await api.delete(`/posts/${post.id}`);
       onDelete(post.id);
-    } catch (err: any) { showToast(err.message, 'error'); }
+    } catch (err) { showToast((err as Error).message, 'error'); }
   };
 
   return (

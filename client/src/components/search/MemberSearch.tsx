@@ -46,7 +46,7 @@ function MemberCard({ member, me, onRequestSent }: MemberCardProps) {
       }
       onRequestSent(member.id);
       setForm(f => ({ ...f, open: false, message: '' }));
-    } catch (err: any) { showToast(err.message, 'error'); }
+    } catch (err) { showToast((err as Error).message, 'error'); }
     setForm(f => ({ ...f, loading: false }));
   };
 
@@ -132,17 +132,23 @@ export function MemberSearch({ open, onClose }: MemberSearchProps) {
   const [all, setAll] = useState<User[]>([]);
   const [sentTo, setSentTo] = useState<Set<string>>(new Set());
   const { user: me } = useAuth();
+  const { showToast } = useToast();
   const inputRef = useRef<HTMLInputElement>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const fetchUsers = useCallback(async (q: string) => {
     const params = q ? `?q=${encodeURIComponent(q)}` : '';
-    const data = await api.get<User[]>(`/users${params}`);
-    setAll(data);
-  }, []);
+    try {
+      setAll(await api.get<User[]>(`/users${params}`));
+    } catch (err) {
+      // Không báo thì ô tìm kiếm hiện "Không tìm thấy thành viên nào" dù thật ra là chưa tải được
+      showToast(`Không tải được danh sách thành viên: ${(err as Error).message}`, 'error');
+    }
+  }, [showToast]);
 
   useEffect(() => {
     if (open) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- mỗi lần mở thì tải lại danh sách
       fetchUsers('');
       setSentTo(new Set());
       setTimeout(() => inputRef.current?.focus(), 100);

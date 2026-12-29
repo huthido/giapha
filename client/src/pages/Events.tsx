@@ -83,26 +83,35 @@ export function Events() {
     type: 'family' as 'family' | 'personal', user_id: '',
   });
 
-  const load = async (t: Tab) => {
+  useEffect(() => {
+    // Đổi tab khi yêu cầu cũ chưa về: bỏ kết quả cũ, không để nó đè lên danh sách của tab mới
+    let cancelled = false;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- hiện trạng thái đang tải khi đổi tab
     setLoading(true);
-    const params = t === 'upcoming' ? '?upcoming=true' : '';
-    const data = await api.get<FamilyEvent[]>(`/events${params}`);
-    setEvents(data);
-    setLoading(false);
-  };
-
-  useEffect(() => { load(tab); }, [tab]);
+    api.get<FamilyEvent[]>(`/events${tab === 'upcoming' ? '?upcoming=true' : ''}`)
+      .then(data => { if (!cancelled) setEvents(data); })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        // Bỏ danh sách của tab trước, nếu không nó vẫn nằm dưới tab vừa chọn
+        setEvents([]);
+        showToast(`Không tải được sự kiện: ${(err as Error).message}`, 'error');
+      })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [tab, showToast]);
 
   useEffect(() => {
-    if (showCreate) api.get<UserType[]>('/users').then(setMembers);
-  }, [showCreate]);
+    if (!showCreate) return;
+    api.get<UserType[]>('/users').then(setMembers)
+      .catch((err: unknown) => showToast(`Không tải được danh sách thành viên: ${(err as Error).message}`, 'error'));
+  }, [showCreate, showToast]);
 
   const handleCreate = async () => {
     try {
-      const payload: any = { ...form };
-      if (!payload.end_date) delete payload.end_date;
-      if (!payload.description) delete payload.description;
-      if (payload.type !== 'personal') delete payload.user_id;
+      const payload: Record<string, string> = { title: form.title, date: form.date, type: form.type };
+      if (form.end_date) payload.end_date = form.end_date;
+      if (form.description) payload.description = form.description;
+      if (form.type === 'personal') payload.user_id = form.user_id;
       const ev = await api.post<FamilyEvent>('/events', payload);
       setShowCreate(false);
       setForm({ title: '', date: '', end_date: '', description: '', type: 'family', user_id: '' });
@@ -112,7 +121,7 @@ export function Events() {
         setEvents(prev => [...prev, ev].sort((a, b) => a.date.localeCompare(b.date)));
       }
       showToast('Đã thêm sự kiện', 'success');
-    } catch (err: any) { showToast(err.message, 'error'); }
+    } catch (err) { showToast((err as Error).message, 'error'); }
   };
 
   const handleDelete = async (id: string) => {
@@ -120,7 +129,7 @@ export function Events() {
     try {
       await api.delete(`/events/${id}`);
       setEvents(prev => prev.filter(e => e.id !== id));
-    } catch (err: any) { showToast(err.message, 'error'); }
+    } catch (err) { showToast((err as Error).message, 'error'); }
   };
 
   const inputClass = 'w-full px-3 py-2.5 border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-100 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-400';

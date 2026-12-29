@@ -70,9 +70,11 @@ export function InviteModal({ open, onClose }: InviteModalProps) {
     try {
       const data = await api.get<Invite[]>('/invites');
       setInvites(data);
-    } catch { /* ignore */ }
+    } catch (err) {
+      showToast(`Không tải được danh sách lời mời: ${(err as Error).message}`, 'error');
+    }
     setListLoading(false);
-  }, []);
+  }, [showToast]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect

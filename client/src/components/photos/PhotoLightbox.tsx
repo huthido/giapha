@@ -22,7 +22,7 @@ export function PhotoLightbox({ photo, photos, currentIndex, onClose, onNavigate
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
-  }, [photo, currentIndex, photos.length]);
+  }, [photo, currentIndex, photos.length, onClose, onNavigate]);
 
   if (!photo) return null;
 

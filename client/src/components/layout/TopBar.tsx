@@ -22,6 +22,7 @@ export function TopBar({ title, onToggleSidebar, sidebarCollapsed }: {
     api.get<Notification[]>('/notifications').then(ns => {
       setNotifications(ns);
       setUnread(ns.filter(n => !n.read).length);
+    // Thanh trên cùng có ở mọi trang: lỗi tải đã được chính trang đó báo, báo thêm ở đây là lặp
     }).catch(() => {});
   }, []);
 

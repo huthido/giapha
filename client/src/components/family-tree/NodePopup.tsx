@@ -45,6 +45,7 @@ export function NodePopup({
     if (isMe) return;
     api.get<InferResult>(`/family/infer/${node.user_id}`)
       .then(setInfer)
+      // Gợi ý quan hệ chỉ là phần phụ của thẻ: không lấy được thì ẩn, không làm phiền người dùng
       .catch(() => {});
   }, [node.user_id, isMe]);
 

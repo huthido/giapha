@@ -51,7 +51,7 @@ export function CreatePost({ onPost }: CreatePostProps) {
       onPost(post);
       setContent(''); setFiles([]); setPreviews([]);
       setVideoUrl(''); setShowVideoInput(false);
-    } catch (err: any) { showToast(err.message, 'error'); }
+    } catch (err) { showToast((err as Error).message, 'error'); }
     setLoading(false);
   };
 

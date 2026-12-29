@@ -8,6 +8,7 @@ import { api } from '../lib/api';
 import type { Post, User } from '../types';
 import { useSocket } from '../contexts/SocketContext';
 import { useAuth } from '../contexts/AuthContext';
+import { useToast } from '../components/ui/Toast';
 
 export function Feed() {
   const [posts, setPosts] = useState<Post[]>([]);
@@ -15,6 +16,8 @@ export function Feed() {
   const [loading, setLoading] = useState(true);
   const { onlineUsers } = useSocket();
   const { user } = useAuth();
+  const { showToast } = useToast();
+  const myId = user?.id;
 
   useEffect(() => {
     Promise.all([
@@ -22,9 +25,12 @@ export function Feed() {
       api.get<User[]>('/users'),
     ]).then(([ps, ms]) => {
       setPosts(ps);
-      setMembers(ms.filter(m => m.id !== user?.id).slice(0, 8));
+      setMembers(ms.filter(m => m.id !== myId).slice(0, 8));
+    }).catch((err: unknown) => {
+      // Không báo thì trang hiện "chưa có bài viết" dù thật ra là chưa tải được
+      showToast(`Không tải được bảng tin: ${(err as Error).message}`, 'error');
     }).finally(() => setLoading(false));
-  }, []);
+  }, [myId, showToast]);
 
   return (
     <AppLayout title="Trang chủ">

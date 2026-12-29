@@ -27,13 +27,20 @@ export function Albums() {
   const { showToast } = useToast();
 
   useEffect(() => {
-    api.get<Album[]>('/albums').then(setAlbums).finally(() => setLoading(false));
-  }, []);
+    api.get<Album[]>('/albums').then(setAlbums)
+      .catch((err: unknown) => showToast(`Không tải được album: ${(err as Error).message}`, 'error'))
+      .finally(() => setLoading(false));
+  }, [showToast]);
 
   const loadPhotos = async (album: Album) => {
     setSelectedAlbum(album);
-    const ps = await api.get<Photo[]>(`/albums/${album.id}/photos`);
-    setPhotos(ps);
+    // Bỏ ảnh của album mở trước đó, không để chúng hiện dưới tên album này trong lúc chờ
+    setPhotos([]);
+    try {
+      setPhotos(await api.get<Photo[]>(`/albums/${album.id}/photos`));
+    } catch (err) {
+      showToast(`Không tải được ảnh: ${(err as Error).message}`, 'error');
+    }
   };
 
   const createAlbum = async () => {
@@ -43,7 +50,7 @@ export function Albums() {
       setAlbums(prev => [album, ...prev]);
       setShowCreate(false);
       setNewTitle(''); setNewDesc('');
-    } catch (err: any) { showToast(err.message, 'error'); }
+    } catch (err) { showToast((err as Error).message, 'error'); }
   };
 
   const uploadPhotos = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -62,7 +69,7 @@ export function Albums() {
           : a
       ));
       showToast(`Đã tải lên ${newPhotos.length} ảnh`, 'success');
-    } catch (err: any) { showToast(err.message, 'error'); }
+    } catch (err) { showToast((err as Error).message, 'error'); }
     setUploading(false);
     e.target.value = '';
   };
@@ -72,7 +79,7 @@ export function Albums() {
       await api.delete(`/albums/${selectedAlbum!.id}/photos/${photo.id}`);
       setPhotos(prev => prev.filter(p => p.id !== photo.id));
       if (lightboxIdx !== null && photos[lightboxIdx]?.id === photo.id) setLightboxIdx(null);
-    } catch (err: any) { showToast(err.message, 'error'); }
+    } catch (err) { showToast((err as Error).message, 'error'); }
   };
 
   const navigate = (dir: 1 | -1) => {

@@ -95,9 +95,10 @@ export function AddMemberModal({ open, onClose, onAdded, existingNodes }: AddMem
     if (open) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setSelectedUser(''); setRelatedNode(''); setRelationType('con trai'); setMessage('');
-      api.get<User[]>('/users').then(setUsers).catch(() => {});
+      api.get<User[]>('/users').then(setUsers)
+        .catch((err: unknown) => showToast(`Không tải được danh sách thành viên: ${(err as Error).message}`, 'error'));
     }
-  }, [open]);
+  }, [open, showToast]);
 
   const userOptions: PersonOption[] = users.map(u => ({
     id: u.id,

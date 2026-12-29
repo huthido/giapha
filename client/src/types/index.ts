@@ -113,6 +113,8 @@ export interface Album {
   title: string;
   description: string | null;
   cover_url: string | null;
+  /** Ảnh mới nhất của album, chỉ GET /albums trả; dùng làm bìa khi chưa đặt cover_url */
+  latest_photo?: string | null;
   owner_id: string;
   owner_name: string;
   owner_avatar: string | null;

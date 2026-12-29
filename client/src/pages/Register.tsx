@@ -27,8 +27,8 @@ export function Register() {
       const { token, user } = await api.post<{ token: string; user: User }>('/auth/register', { name, email, password });
       login(token, user);
       navigate('/');
-    } catch (err: any) {
-      showToast(err.message, 'error');
+    } catch (err) {
+      showToast((err as Error).message, 'error');
     } finally { setLoading(false); }
   };
 

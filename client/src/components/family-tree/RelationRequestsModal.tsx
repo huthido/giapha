@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Check, X, Clock, Send } from 'lucide-react';
 import { Modal } from '../ui/Modal';
 import { Avatar } from '../ui/Avatar';
@@ -32,12 +32,13 @@ export function RelationRequestsModal({ open, onClose, onAccepted }: Props) {
   const { showToast } = useToast();
   const { user: me } = useAuth();
 
-  const load = () =>
+  const load = useCallback(() =>
     api.get<{ received: Request[]; sent: Request[] }>('/family/requests')
       .then(d => { setReceived(d.received); setSent(d.sent); })
-      .catch(() => {});
+      .catch((err: unknown) => showToast(`Không tải được yêu cầu quan hệ: ${(err as Error).message}`, 'error')),
+  [showToast]);
 
-  useEffect(() => { if (open) load(); }, [open]);
+  useEffect(() => { if (open) load(); }, [open, load]);
 
   const accept = async (id: string) => {
     setLoading(true);

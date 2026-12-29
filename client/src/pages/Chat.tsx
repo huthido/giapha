@@ -24,11 +24,19 @@ export function Chat() {
   const { socket } = useSocket();
   const { user } = useAuth();
   const { showToast } = useToast();
+  const myId = user?.id;
 
   useEffect(() => {
-    api.get<Conversation[]>('/conversations').then(setConversations).catch(() => {});
-    api.get<User[]>('/users').then(us => setUsers(us.filter(u => u.id !== user?.id))).catch(() => {});
-  }, [user?.id]);
+    // Hai yêu cầu thường hỏng cùng lúc (mất mạng): chỉ báo một lần
+    let reported = false;
+    const report = (err: unknown) => {
+      if (reported) return;
+      reported = true;
+      showToast(`Không tải được tin nhắn: ${(err as Error).message}`, 'error');
+    };
+    api.get<Conversation[]>('/conversations').then(setConversations).catch(report);
+    api.get<User[]>('/users').then(us => setUsers(us.filter(u => u.id !== myId))).catch(report);
+  }, [myId, showToast]);
 
   useEffect(() => {
     const convId = searchParams.get('conv');

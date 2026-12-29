@@ -23,6 +23,7 @@ export function BranchManager({ open, onClose, nodes, branches, onChanged }: Bra
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- đóng hộp thoại thì bỏ biểu mẫu đang nhập dở
     if (!open) { setCreating(false); setForm({ name: '', description: '', root_user_id: '' }); }
   }, [open]);
 
@@ -34,7 +35,7 @@ export function BranchManager({ open, onClose, nodes, branches, onChanged }: Bra
       setCreating(false);
       setForm({ name: '', description: '', root_user_id: '' });
       showToast('Đã tạo nhánh', 'success');
-    } catch (err: any) { showToast(err.message, 'error'); }
+    } catch (err) { showToast((err as Error).message, 'error'); }
     setSaving(false);
   };
 
@@ -43,7 +44,7 @@ export function BranchManager({ open, onClose, nodes, branches, onChanged }: Bra
     try {
       await api.delete(`/branches/${id}`);
       onChanged(branches.filter(b => b.id !== id));
-    } catch (err: any) { showToast(err.message, 'error'); }
+    } catch (err) { showToast((err as Error).message, 'error'); }
   };
 
   const inputClass = 'w-full px-3 py-2.5 border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-100 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-400';

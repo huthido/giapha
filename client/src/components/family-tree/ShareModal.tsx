@@ -53,9 +53,13 @@ export function ShareModal({ open, onClose, branches }: ShareModalProps) {
 
   const loadShares = useCallback(async () => {
     setListLoading(true);
-    try { setShares(await api.get<ShareRecord[]>('/shares')); } catch { /* ignore */ }
+    try {
+      setShares(await api.get<ShareRecord[]>('/shares'));
+    } catch (err) {
+      showToast(`Không tải được danh sách link chia sẻ: ${(err as Error).message}`, 'error');
+    }
     setListLoading(false);
-  }, []);
+  }, [showToast]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect

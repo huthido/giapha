@@ -7,7 +7,7 @@ interface AlbumCardProps {
 }
 
 export function AlbumCard({ album, onClick }: AlbumCardProps) {
-  const coverUrl = album.cover_url || (album as any).latest_photo;
+  const coverUrl = album.cover_url || album.latest_photo;
 
   return (
     <div
