@@ -140,6 +140,25 @@ export function CallProvider({ children }: { children: ReactNode }) {
     setActiveCall(null);
   };
 
+  // Kết nối realtime mất hẳn (bị đăng xuất, mật khẩu vừa đổi nên socket bị thay hoặc bị server
+  // ngắt): server đã đưa mình ra khỏi phòng gọi và báo cho bên kia, nên phía mình cũng phải dọn —
+  // nếu không cửa sổ gọi treo và camera/micro vẫn bật, kể cả khi đã về trang đăng nhập.
+  useEffect(() => {
+    if (!socket) return;
+    const dropCall = () => {
+      callConvRef.current = null;
+      stopAllStreams();
+      setActiveCall(null);
+      setIncomingCall(null);
+    };
+    const onDisconnect = (reason: string) => { if (reason === 'io server disconnect') dropCall(); };
+    socket.on('disconnect', onDisconnect);
+    return () => {
+      socket.off('disconnect', onDisconnect);
+      dropCall();
+    };
+  }, [socket]);
+
   // Hộp thoại cuộc gọi đến tự đóng khi hết thời gian đổ chuông (server cũng thôi nhận lúc đó)
   useEffect(() => {
     if (!incomingCall) return;

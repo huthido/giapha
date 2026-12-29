@@ -764,9 +764,10 @@ router.post('/relatives', verifyJWT, asyncHandler(async (req: AuthRequest, res: 
   }
 
   db.prepare(`
-    INSERT INTO users (id, name, email, password, role, date_of_birth, gender, managed_by)
-    VALUES (?, ?, ?, ?, 'member', ?, ?, ?)
-  `).run(relativeId, name.trim(), finalEmail, passwordHash, date_of_birth ?? null, gender ?? null, req.userId);
+    INSERT INTO users (id, name, email, password, role, date_of_birth, gender, managed_by, password_set_by_other)
+    VALUES (?, ?, ?, ?, 'member', ?, ?, ?, ?)
+  `).run(relativeId, name.trim(), finalEmail, passwordHash, date_of_birth ?? null, gender ?? null, req.userId,
+    email ? 1 : 0); // mật khẩu do người tạo đặt: nhắc chủ tài khoản đổi sau khi đăng nhập
   db.prepare('INSERT INTO family_nodes (id, user_id, generation, pos_x, pos_y) VALUES (?, ?, 0, 0, 0)')
     .run(uuidv4(), relativeId);
 
@@ -804,7 +805,8 @@ router.put('/relatives/:userId/credentials', verifyJWT, asyncHandler(async (req:
   if (existing) { res.status(409).json({ error: 'Email đã được sử dụng' }); return; }
 
   const hashed = await bcrypt.hash(password, 10);
-  db.prepare('UPDATE users SET email = ?, password = ? WHERE id = ?').run(email, hashed, target.id);
+  db.prepare('UPDATE users SET email = ?, password = ?, password_set_by_other = 1 WHERE id = ?')
+    .run(email, hashed, target.id);
   // Cây đang mở ở các tab khác phải tải lại để biết hồ sơ này đã có đăng nhập riêng (has_login)
   _io?.emit('family:updated');
   res.json({ ok: true });

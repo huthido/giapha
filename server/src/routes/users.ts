@@ -5,6 +5,7 @@ import { verifyJWT, requireAdmin, isAdmin, AuthRequest } from '../middleware/aut
 import { upload, processImage } from '../middleware/upload';
 import { asyncHandler } from '../lib/safe';
 import { isManagedEmail } from '../lib/relations';
+import { passwordLimiter, ownPasswordError } from '../lib/passwords';
 
 const router = Router();
 
@@ -117,9 +118,11 @@ router.post('/:id/cover', verifyJWT, upload.single('cover'), asyncHandler(async 
 
 router.get('/', verifyJWT, (req: AuthRequest, res: Response): void => {
   const q = String(req.query.q ?? '').trim();
-  // Admin thấy thêm email, phone, created_at, managed_by để quản lý
+  // Admin thấy thêm email, phone, created_at, managed_by để quản lý, và has_password (tài khoản có
+  // mật khẩu thật — chuỗi băm bcrypt — thì mới đặt lại mật khẩu được)
   const adminCols = isAdmin(req.userId)
-    ? 'id, name, email, avatar, bio, date_of_birth, phone, address, role, created_at, managed_by, gender, hometown, occupation, death_date'
+    ? `id, name, email, avatar, bio, date_of_birth, phone, address, role, created_at, managed_by, gender, hometown, occupation, death_date,
+       CASE WHEN password LIKE '$2%' THEN 1 ELSE 0 END AS has_password`
     : 'id, name, avatar, bio, date_of_birth, role, gender, hometown, occupation, death_date';
   const sql = `SELECT ${adminCols} FROM users${q ? ' WHERE name LIKE ?' : ''} ORDER BY name`;
   const users = q ? db.prepare(sql).all(`%${q}%`) : db.prepare(sql).all();
@@ -167,8 +170,10 @@ router.delete('/:id', verifyJWT, requireAdmin, (req: AuthRequest, res: Response)
 
 // Change a member's role. Admin-only. Guarded against self-lockout: an admin
 // can't change their own role, and the last remaining admin can't be demoted.
-router.put('/:id/role', verifyJWT, requireAdmin, (req: AuthRequest, res: Response): void => {
-  const { role } = req.body;
+// Cấp quyền admin phải kèm mật khẩu của người thao tác (`admin_password`): quyền admin cho phép
+// đặt lại mật khẩu của mọi người, nên một phiên admin bị lộ không được tự nhân bản thành admin mới.
+router.put('/:id/role', verifyJWT, requireAdmin, passwordLimiter, asyncHandler(async (req: AuthRequest, res: Response): Promise<void> => {
+  const { role, admin_password } = req.body ?? {};
   if (role !== 'admin' && role !== 'member') {
     res.status(400).json({ error: 'Vai trò không hợp lệ' }); return;
   }
@@ -185,8 +190,14 @@ router.put('/:id/role', verifyJWT, requireAdmin, (req: AuthRequest, res: Respons
     }
   }
 
+  if (role === 'admin' && target.role !== 'admin') {
+    const denied = await ownPasswordError(req.userId, admin_password);
+    if (denied) { res.status(400).json({ error: denied }); return; }
+  }
+
   db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, req.params.id);
+  if (role !== target.role) console.log(`[auth] Quản trị viên ${req.userId} đổi vai trò của tài khoản ${target.id}: ${target.role} → ${role}`);
   res.json({ id: req.params.id, role });
-});
+}));
 
 export default router;

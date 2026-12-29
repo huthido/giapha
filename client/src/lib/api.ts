@@ -4,6 +4,13 @@ function getToken(): string | null {
   return localStorage.getItem('giapha_token');
 }
 
+/** Phát trên `window` khi server báo phiên đăng nhập không còn hiệu lực; AuthContext nghe để đăng xuất. */
+export const SESSION_EXPIRED_EVENT = 'giapha:session-expired';
+
+const hasField = (body: unknown, key: string, value?: string): boolean =>
+  typeof body === 'object' && body !== null && key in body
+  && (value === undefined || (body as Record<string, unknown>)[key] === value);
+
 /**
  * Câu báo lỗi khi phản hồi không phải JSON có trường `error`: server sập, proxy trả trang
  * lỗi HTML, tệp vượt giới hạn của proxy… (HTTP/2 không có dòng trạng thái để hiển thị).
@@ -41,6 +48,13 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     const message = typeof body === 'object' && body !== null && 'error' in body && typeof body.error === 'string'
       ? body.error
       : '';
+    // Token bị thu hồi (mật khẩu đã đổi ở nơi khác) hoặc hết hạn: đưa người dùng về trang đăng nhập.
+    // Chỉ khi token đang lưu vẫn là token vừa gửi — yêu cầu gửi trước lúc đổi mật khẩu trả về sau
+    // khi đã có token mới thì không được đăng xuất phiên vừa đổi.
+    if (res.status === 401 && token && hasField(body, 'code', 'session_expired') && getToken() === token) {
+      localStorage.removeItem('giapha_token');
+      window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+    }
     throw new Error(message || httpErrorMessage(res.status));
   }
   try {

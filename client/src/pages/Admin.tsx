@@ -1,11 +1,13 @@
 import { useState, useEffect } from 'react';
-import { Shield, ShieldOff, Search, Trash2, ChevronDown, ChevronUp, Baby } from 'lucide-react';
+import { Shield, ShieldOff, Search, Trash2, ChevronDown, ChevronUp, Baby, KeyRound } from 'lucide-react';
 import { AppLayout } from '../components/layout/AppLayout';
 import { Avatar } from '../components/ui/Avatar';
 import { api } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../components/ui/Toast';
 import { formatDate } from '../lib/utils';
+import { ResetPasswordModal } from '../components/auth/ResetPasswordModal';
+import { GrantAdminModal } from '../components/auth/GrantAdminModal';
 
 interface Member {
   id: string;
@@ -22,14 +24,18 @@ interface Member {
   gender: string | null;
   hometown: string | null;
   occupation: string | null;
+  /** 1 khi tài khoản đăng nhập bằng mật khẩu (không phải hồ sơ được quản lý hay chỉ có Google/Facebook). */
+  has_password?: number;
 }
 
-function MemberRow({ member, isSelf, adminCount, onRoleChange, onDelete }: {
+function MemberRow({ member, isSelf, adminCount, onRevokeAdmin, onGrantAdmin, onDelete, onResetPassword }: {
   member: Member;
   isSelf: boolean;
   adminCount: number;
-  onRoleChange: (id: string, role: 'admin' | 'member') => void;
+  onRevokeAdmin: (id: string) => void;
+  onGrantAdmin: (member: Member) => void;
   onDelete: (id: string, name: string) => void;
+  onResetPassword: (member: Member) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const isLastAdmin = member.role === 'admin' && adminCount <= 1;
@@ -64,16 +70,24 @@ function MemberRow({ member, isSelf, adminCount, onRoleChange, onDelete }: {
           </button>
 
           {member.role === 'admin' ? (
-            <button onClick={() => onRoleChange(member.id, 'member')}
+            <button onClick={() => onRevokeAdmin(member.id)}
               disabled={isSelf || isLastAdmin}
               title={isSelf ? 'Không thể đổi vai trò của chính mình' : isLastAdmin ? 'Phải có ít nhất 1 admin' : ''}
               className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-sm text-gray-600 dark:text-gray-300 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
               <ShieldOff size={13} /> Thu hồi
             </button>
           ) : (
-            <button onClick={() => onRoleChange(member.id, 'admin')}
+            <button onClick={() => onGrantAdmin(member)}
               className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-sm text-white bg-amber-500 hover:bg-amber-600 transition-colors">
               <Shield size={13} /> Cấp quyền
+            </button>
+          )}
+
+          {!isSelf && !!member.has_password && (
+            <button onClick={() => onResetPassword(member)}
+              title="Đặt lại mật khẩu" aria-label={`Đặt lại mật khẩu cho ${member.name}`}
+              className="p-1.5 text-gray-400 hover:text-amber-600 dark:hover:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 rounded-lg transition-colors">
+              <KeyRound size={14} />
             </button>
           )}
 
@@ -109,6 +123,8 @@ export function Admin() {
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<'all' | 'admin' | 'member'>('all');
+  const [resetTarget, setResetTarget] = useState<Member | null>(null);
+  const [grantTarget, setGrantTarget] = useState<Member | null>(null);
 
   useEffect(() => {
     api.get<Member[]>('/users')
@@ -119,11 +135,15 @@ export function Admin() {
 
   const adminCount = members.filter(m => m.role === 'admin').length;
 
-  const changeRole = async (id: string, role: 'admin' | 'member') => {
+  const setRole = (id: string, role: 'admin' | 'member') =>
+    setMembers(prev => prev.map(m => m.id === id ? { ...m, role } : m));
+
+  // Cấp quyền admin đi qua GrantAdminModal (phải nhập lại mật khẩu); thu hồi thì làm ngay.
+  const revokeAdmin = async (id: string) => {
     try {
-      await api.put(`/users/${id}/role`, { role });
-      setMembers(prev => prev.map(m => m.id === id ? { ...m, role } : m));
-      showToast(role === 'admin' ? 'Đã cấp quyền admin' : 'Đã thu hồi quyền admin', 'success');
+      await api.put(`/users/${id}/role`, { role: 'member' });
+      setRole(id, 'member');
+      showToast('Đã thu hồi quyền admin', 'success');
     } catch (e) { showToast((e as Error).message, 'error'); }
   };
 
@@ -175,11 +195,15 @@ export function Admin() {
           <div className="space-y-3">
             {filtered.map(m => (
               <MemberRow key={m.id} member={m} isSelf={m.id === user?.id} adminCount={adminCount}
-                onRoleChange={changeRole} onDelete={deleteMember} />
+                onRevokeAdmin={revokeAdmin} onGrantAdmin={setGrantTarget}
+                onDelete={deleteMember} onResetPassword={setResetTarget} />
             ))}
           </div>
         )}
       </div>
+      <ResetPasswordModal member={resetTarget} onClose={() => setResetTarget(null)} />
+      <GrantAdminModal member={grantTarget} onClose={() => setGrantTarget(null)}
+        onGranted={id => setRole(id, 'admin')} />
     </AppLayout>
   );
 }

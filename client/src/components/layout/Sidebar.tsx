@@ -1,5 +1,5 @@
 import { NavLink } from 'react-router-dom';
-import { Home, GitBranch, MessageCircle, Image, CalendarDays, LogOut, Shield } from 'lucide-react';
+import { Home, GitBranch, MessageCircle, Image, CalendarDays, LogOut, Shield, KeyRound } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { Avatar } from '../ui/Avatar';
 import { ThemeToggle } from '../ui/ThemeToggle';
@@ -17,9 +17,10 @@ interface SidebarProps {
   open: boolean;
   onClose: () => void;
   collapsed?: boolean;
+  onChangePassword?: () => void;
 }
 
-export function Sidebar({ open, onClose, collapsed }: SidebarProps) {
+export function Sidebar({ open, onClose, collapsed, onChangePassword }: SidebarProps) {
   const { user, logout } = useAuth();
   const { onlineUsers } = useSocket();
   const items = user?.role === 'admin'
@@ -84,6 +85,14 @@ export function Sidebar({ open, onClose, collapsed }: SidebarProps) {
                 <p className="text-xs text-gray-400 dark:text-gray-500 truncate">{user.email}</p>
               </div>
             </NavLink>
+            {/* Tài khoản chỉ đăng nhập bằng Google/Facebook không có mật khẩu để đổi */}
+            {onChangePassword && !!user.has_password && (
+              <button onClick={() => { onClose(); onChangePassword(); }}
+                className="w-full flex items-center gap-2 px-3 py-2 mb-1 rounded-xl hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 transition-colors text-sm">
+                <KeyRound size={15} className="shrink-0" />
+                <span>Đổi mật khẩu</span>
+              </button>
+            )}
             <div className="flex gap-1">
               <ThemeToggle className="flex-1" />
               <button onClick={logout}

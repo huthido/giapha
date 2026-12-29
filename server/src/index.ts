@@ -3,13 +3,13 @@ import http from 'http';
 import { Server } from 'socket.io';
 import cors from 'cors';
 import path from 'path';
-import jwt from 'jsonwebtoken';
 import multer from 'multer';
 import session from 'express-session';
 
-import { JWT_SECRET, PORT, CLIENT_ORIGIN, SESSION_SECRET, TRUST_PROXY } from './config';
+import { PORT, CLIENT_ORIGIN, SESSION_SECRET, TRUST_PROXY } from './config';
+import { userIdFromToken } from './middleware/auth';
 import { UPLOAD_DIR } from './middleware/upload';
-import authRoutes from './routes/auth';
+import authRoutes, { setAuthIO } from './routes/auth';
 import oauthRoutes, { passport } from './routes/oauth';
 import userRoutes from './routes/users';
 import familyRoutes, { setFamilyIO } from './routes/family';
@@ -54,12 +54,7 @@ app.get('/uploads/:filename', (req, res) => {
   const queryToken = typeof req.query.t === 'string' ? req.query.t : undefined;
   const rawToken = queryToken || req.headers.authorization?.split(' ')[1];
   if (!rawToken) { res.status(401).send('Unauthorized'); return; }
-  try {
-    jwt.verify(rawToken, JWT_SECRET);
-  } catch {
-    res.status(401).send('Invalid token');
-    return;
-  }
+  if (!userIdFromToken(rawToken)) { res.status(401).send('Invalid token'); return; }
   const filename = path.basename(req.params.filename as string); // chặn path traversal
   res.sendFile(path.join(UPLOAD_DIR, filename), {
     headers: { 'Cache-Control': 'private, max-age=3600' },
@@ -93,6 +88,7 @@ app.use('/api/auth', oauthRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/family', familyRoutes);
 setFamilyIO(io);
+setAuthIO(io);
 app.use('/api/posts', postRoutes);
 app.use('/api/conversations', conversationRoutes);
 app.use('/api/albums', albumRoutes);
@@ -132,13 +128,10 @@ app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
 io.use((socket, next) => {
   const token = socket.handshake.auth.token;
   if (!token) { next(new Error('Authentication error')); return; }
-  try {
-    const payload = jwt.verify(token, JWT_SECRET) as { userId: string };
-    (socket as any).userId = payload.userId;
-    next();
-  } catch {
-    next(new Error('Invalid token'));
-  }
+  const userId = typeof token === 'string' ? userIdFromToken(token) : null;
+  if (!userId) { next(new Error('Invalid token')); return; }
+  (socket as any).userId = userId;
+  next();
 });
 
 io.on('connection', (socket) => {

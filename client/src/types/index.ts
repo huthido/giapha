@@ -16,6 +16,10 @@ export interface User {
   created_at: string;
   relation?: string | null;
   managed_by?: string | null;
+  /** Chỉ có ở người dùng đang đăng nhập (/auth/me, đăng nhập): 1 khi tài khoản có mật khẩu để đổi. */
+  has_password?: number;
+  /** 1 khi mật khẩu do người tạo hồ sơ hoặc quản trị viên đặt hộ và chủ tài khoản chưa tự đổi. */
+  must_change_password?: number;
 }
 
 export interface FamilyNode {

@@ -31,18 +31,50 @@ export function extractToken(req: Request): string | null {
   return null;
 }
 
-export function verifyJWT(req: AuthRequest, res: Response, next: NextFunction): void {
-  const token = extractToken(req);
-  if (!token) { res.status(401).json({ error: 'Unauthorized' }); return; }
+interface TokenPayload { userId?: unknown; tv?: unknown }
+
+const tokenVersionOf = (userId: string): number | undefined =>
+  (db.prepare('SELECT token_version FROM users WHERE id = ?').get(userId) as { token_version: number } | undefined)
+    ?.token_version;
+
+/**
+ * Trả về id người dùng nếu token còn dùng được, ngược lại `null`: chữ ký sai, hết hạn, tài khoản
+ * không còn, hoặc token được cấp trước lần đổi mật khẩu gần nhất (số `tv` trong token lệch với
+ * `users.token_version`). Token cấp trước khi có cơ chế này không mang `tv`, coi như 0.
+ */
+export function userIdFromToken(token: string): string | null {
+  let payload: TokenPayload;
   try {
-    const payload = jwt.verify(token, JWT_SECRET) as { userId: string };
-    req.userId = payload.userId;
-    next();
+    payload = jwt.verify(token, JWT_SECRET) as TokenPayload;
   } catch {
-    res.status(401).json({ error: 'Invalid token' });
+    return null; // chữ ký sai hoặc hết hạn: token không hợp lệ, không phải lỗi của server
   }
+  if (typeof payload?.userId !== 'string') return null;
+  const current = tokenVersionOf(payload.userId);
+  if (current === undefined) return null;
+  const tv = typeof payload.tv === 'number' ? payload.tv : 0;
+  return tv === current ? payload.userId : null;
 }
 
-export function signJWT(userId: string): string {
-  return jwt.sign({ userId }, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN as jwt.SignOptions['expiresIn'] });
+export function verifyJWT(req: AuthRequest, res: Response, next: NextFunction): void {
+  const token = extractToken(req);
+  if (!token) { res.status(401).json({ error: 'Bạn chưa đăng nhập' }); return; }
+  const userId = userIdFromToken(token);
+  if (!userId) {
+    // `code` để client phân biệt với các lỗi 401 khác (vd. sai mật khẩu link chia sẻ) và đưa về trang đăng nhập
+    res.status(401).json({ error: 'Phiên đăng nhập đã hết hạn, hãy đăng nhập lại', code: 'session_expired' });
+    return;
+  }
+  req.userId = userId;
+  next();
+}
+
+/**
+ * `tokenVersion`: truyền vào khi nơi gọi vừa kiểm mật khẩu trên một hàng user đã đọc — token phải
+ * mang phiên bản của ĐÚNG hàng đó. Nếu đọc lại DB lúc ký, một lần đăng nhập bằng mật khẩu cũ đang
+ * chờ bcrypt trong lúc chủ tài khoản đổi mật khẩu sẽ nhận token mang phiên bản mới, vẫn dùng được.
+ */
+export function signJWT(userId: string, tokenVersion?: number): string {
+  const tv = tokenVersion ?? tokenVersionOf(userId) ?? 0;
+  return jwt.sign({ userId, tv }, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN as jwt.SignOptions['expiresIn'] });
 }

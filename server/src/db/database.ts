@@ -100,6 +100,18 @@ const addIfMissing = (col: string, def: string) => {
 addIfMissing('gender',     'TEXT');
 addIfMissing('hometown',   'TEXT');
 addIfMissing('occupation', 'TEXT');
+// Đổi mật khẩu: token_version tăng mỗi lần đổi để thu hồi mọi phiên đăng nhập cũ (JWT mang số
+// này); password_set_by_other = 1 khi mật khẩu do người tạo hồ sơ đặt hộ, về 0 khi chủ tự đổi.
+addIfMissing('token_version', 'INTEGER NOT NULL DEFAULT 0');
+if (!existingCols.includes('password_set_by_other')) {
+  db.exec('ALTER TABLE users ADD COLUMN password_set_by_other INTEGER NOT NULL DEFAULT 0');
+  // Chạy một lần lúc thêm cột: trước đây chưa có chức năng đổi mật khẩu, nên mọi hồ sơ do người
+  // khác tạo mà đã có mật khẩu thật (chuỗi băm bcrypt) đều đang dùng mật khẩu người tạo đặt.
+  const flagged = db.prepare(
+    `UPDATE users SET password_set_by_other = 1 WHERE managed_by IS NOT NULL AND password LIKE '$2%'`
+  ).run().changes;
+  if (flagged > 0) console.log(`[db] ${flagged} tài khoản đang dùng mật khẩu do người tạo hồ sơ đặt: sẽ được nhắc đổi`);
+}
 addIfMissing('death_date', 'TEXT');
 
 // Migration: branches table

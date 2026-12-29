@@ -2,12 +2,17 @@ import { Router, Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
 import rateLimit from 'express-rate-limit';
+import type { Server } from 'socket.io';
 import db from '../db/database';
-import { signJWT, verifyJWT, AuthRequest } from '../middleware/auth';
+import { signJWT, verifyJWT, requireAdmin, AuthRequest } from '../middleware/auth';
 import { asyncHandler } from '../lib/safe';
 import { isManagedEmail } from '../lib/relations';
+import { hasPasswordLogin, passwordLimiter, ownPasswordError } from '../lib/passwords';
 
 const router = Router();
+
+let _io: Server | null = null;
+export function setAuthIO(io: Server) { _io = io; }
 
 // Throttle credential endpoints to slow down brute-force / signup spam.
 const authLimiter = rateLimit({
@@ -19,6 +24,22 @@ const authLimiter = rateLimit({
 });
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** bcrypt cắt bỏ phần sau byte thứ 72; chặn trước để mật khẩu không bị rút ngắn âm thầm. */
+const MAX_PASSWORD_BYTES = 72;
+
+/** Lỗi của mật khẩu mới, hoặc null nếu dùng được. Chung cho đổi và đặt lại mật khẩu. */
+function newPasswordError(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length < 8) return 'Mật khẩu mới phải có ít nhất 8 ký tự';
+  if (Buffer.byteLength(value, 'utf8') > MAX_PASSWORD_BYTES) return 'Mật khẩu mới quá dài';
+  return null;
+}
+
+/** Hai cờ client cần để hiện mục "Đổi mật khẩu" và lời nhắc đổi mật khẩu do người khác đặt. */
+function passwordFlags(row: { password: unknown; password_set_by_other: unknown }) {
+  const has = hasPasswordLogin(row.password);
+  return { has_password: has ? 1 : 0, must_change_password: has && row.password_set_by_other ? 1 : 0 };
+}
 
 router.post('/register', authLimiter, asyncHandler(async (req: Request, res: Response): Promise<void> => {
   const { email, password } = req.body ?? {};
@@ -64,8 +85,8 @@ router.post('/register', authLimiter, asyncHandler(async (req: Request, res: Res
   ).run(nodeId, id);
 
   const token = signJWT(id);
-  const user = db.prepare('SELECT id, name, email, role, avatar, bio, date_of_birth, phone, address, cover_photo FROM users WHERE id = ?').get(id);
-  res.status(201).json({ token, user });
+  const user = db.prepare('SELECT id, name, email, role, avatar, bio, date_of_birth, phone, address, cover_photo FROM users WHERE id = ?').get(id) as object;
+  res.status(201).json({ token, user: { ...user, has_password: 1, must_change_password: 0 } });
 }));
 
 router.post('/login', authLimiter, asyncHandler(async (req: Request, res: Response): Promise<void> => {
@@ -84,20 +105,118 @@ router.post('/login', authLimiter, asyncHandler(async (req: Request, res: Respon
     res.status(401).json({ error: 'Email hoặc mật khẩu không đúng' });
     return;
   }
-  const token = signJWT(user.id);
-  const { password: _pw, ...safeUser } = user;
-  res.json({ token, user: safeUser });
+  // Phiên bản token lấy từ chính hàng vừa kiểm mật khẩu, không đọc lại DB (xem signJWT)
+  const token = signJWT(user.id, user.token_version);
+  const { password: _pw, token_version: _tv, password_set_by_other: _ps, ...safeUser } = user;
+  res.json({ token, user: { ...safeUser, ...passwordFlags(user) } });
 }));
 
 router.get('/me', verifyJWT, (req: AuthRequest, res: Response): void => {
-  const user = db.prepare(
-    'SELECT id, name, email, role, avatar, bio, date_of_birth, phone, address, cover_photo, created_at FROM users WHERE id = ?'
-  ).get(req.userId);
-  if (!user) {
+  const row = db.prepare(
+    `SELECT id, name, email, role, avatar, bio, date_of_birth, phone, address, cover_photo, created_at,
+            password, password_set_by_other
+     FROM users WHERE id = ?`
+  ).get(req.userId) as ({ password: string; password_set_by_other: number } & Record<string, unknown>) | undefined;
+  if (!row) {
     res.status(404).json({ error: 'Không tìm thấy người dùng' });
     return;
   }
-  res.json(user);
+  const { password: _pw, password_set_by_other: _ps, ...user } = row;
+  res.json({ ...user, ...passwordFlags(row) });
 });
+
+// POST /auth/change-password — chủ tài khoản tự đổi mật khẩu. Đổi xong mọi phiên đăng nhập cũ
+// (kể cả của người từng biết mật khẩu cũ) hết hiệu lực; phiên đang dùng nhận token mới.
+router.post('/change-password', verifyJWT, passwordLimiter, asyncHandler(async (req: AuthRequest, res: Response): Promise<void> => {
+  const { current_password, new_password } = req.body ?? {};
+  if (typeof current_password !== 'string' || typeof new_password !== 'string' || !current_password) {
+    res.status(400).json({ error: 'Thiếu mật khẩu hiện tại hoặc mật khẩu mới' });
+    return;
+  }
+  const invalid = newPasswordError(new_password);
+  if (invalid) {
+    res.status(400).json({ error: invalid });
+    return;
+  }
+  const row = db.prepare('SELECT password FROM users WHERE id = ?').get(req.userId) as { password: string } | undefined;
+  if (!row) {
+    res.status(404).json({ error: 'Không tìm thấy người dùng' });
+    return;
+  }
+  if (!hasPasswordLogin(row.password)) {
+    res.status(400).json({ error: 'Tài khoản này đăng nhập bằng Google hoặc Facebook nên không có mật khẩu để đổi' });
+    return;
+  }
+  // 400 chứ không phải 401: phiên vẫn hợp lệ, chỉ là nhập sai mật khẩu hiện tại
+  if (!(await bcrypt.compare(current_password, row.password))) {
+    res.status(400).json({ error: 'Mật khẩu hiện tại không đúng' });
+    return;
+  }
+  if (current_password === new_password) {
+    res.status(400).json({ error: 'Mật khẩu mới phải khác mật khẩu hiện tại' });
+    return;
+  }
+  const hashed = await bcrypt.hash(new_password, 10);
+  // `AND password = ?`: hai yêu cầu đổi cùng lúc thì chỉ một cái thắng, cái kia không đè lên
+  const result = db.prepare(
+    `UPDATE users SET password = ?, token_version = token_version + 1, password_set_by_other = 0
+     WHERE id = ? AND password = ?`
+  ).run(hashed, req.userId, row.password);
+  if (result.changes === 0) {
+    res.status(409).json({ error: 'Mật khẩu vừa được đổi ở nơi khác, hãy đăng nhập lại' });
+    return;
+  }
+  // Kết nối realtime mở bằng token cũ vẫn sống nếu không ngắt; phiên vừa đổi sẽ tự nối lại bằng token mới
+  _io?.in(`user:${req.userId}`).disconnectSockets(true);
+  res.json({ token: signJWT(req.userId as string) });
+}));
+
+// POST /auth/reset-password — quản trị viên đặt mật khẩu mới cho một thành viên quên mật khẩu
+// (hoặc bị người khác đổi mất). Mọi phiên của thành viên đó hết hiệu lực; họ được nhắc tự đổi lại.
+// Quản trị viên phải nhập mật khẩu của chính mình (xem ownPasswordError), để người chỉ cầm được
+// phiên admin không đặt lại được mật khẩu người khác. Cấp quyền admin (PUT /users/:id/role) hỏi
+// cùng mật khẩu đó, nên không vòng qua được bằng cách tự cấp quyền cho một tài khoản khác.
+router.post('/reset-password', verifyJWT, requireAdmin, passwordLimiter, asyncHandler(async (req: AuthRequest, res: Response): Promise<void> => {
+  const { user_id, new_password, admin_password } = req.body ?? {};
+  if (typeof user_id !== 'string' || !user_id) {
+    res.status(400).json({ error: 'Thiếu thành viên cần đặt lại mật khẩu' });
+    return;
+  }
+  const invalid = newPasswordError(new_password);
+  if (invalid) {
+    res.status(400).json({ error: invalid });
+    return;
+  }
+  if (user_id === req.userId) {
+    res.status(400).json({ error: 'Hãy dùng mục "Đổi mật khẩu" để đổi mật khẩu của chính bạn' });
+    return;
+  }
+  const denied = await ownPasswordError(req.userId, admin_password);
+  if (denied) {
+    res.status(400).json({ error: denied });
+    return;
+  }
+  const target = db.prepare('SELECT id, password FROM users WHERE id = ?').get(user_id) as { id: string; password: string } | undefined;
+  if (!target) {
+    res.status(404).json({ error: 'Không tìm thấy thành viên' });
+    return;
+  }
+  // Hồ sơ được quản lý thì dùng "Cấp đăng nhập"; tài khoản chỉ có Google/Facebook không có mật khẩu
+  if (!hasPasswordLogin(target.password)) {
+    res.status(400).json({ error: 'Tài khoản này không đăng nhập bằng mật khẩu nên không có gì để đặt lại' });
+    return;
+  }
+  const hashed = await bcrypt.hash(new_password as string, 10);
+  const result = db.prepare(
+    `UPDATE users SET password = ?, token_version = token_version + 1, password_set_by_other = 1 WHERE id = ?`
+  ).run(hashed, target.id);
+  if (result.changes === 0) {
+    res.status(404).json({ error: 'Không tìm thấy thành viên' }); // vừa bị xoá trong lúc băm mật khẩu
+    return;
+  }
+  _io?.in(`user:${target.id}`).disconnectSockets(true);
+  console.log(`[auth] Quản trị viên ${req.userId} đã đặt lại mật khẩu của tài khoản ${target.id}`);
+  res.json({ ok: true });
+}));
 
 export default router;
