@@ -41,57 +41,47 @@ export function FamilyTree() {
   const [treeError, setTreeError] = useState('');
   // Đã từng tải được cây: lần tải lại hỏng thì cây cũ vẫn hiện, chỉ cần báo bằng toast
   const hasTreeRef = useRef(false);
-  // Danh sách nhánh đã tải được chưa. Chưa thì MỌI lần tải cây (lần đầu, "Thử lại", làm mới qua
-  // socket) đều tải kèm nhánh, để ô chọn nhánh không nằm trống mãi sau một lần hỏng.
+  // Danh sách nhánh tải ĐỘC LẬP với cây và có trạng thái lỗi riêng, hiện ngay dưới thanh công cụ
+  // kèm nút thử lại. Cách cũ (báo bằng toast tuỳ theo cây tải được hay không) phụ thuộc thứ tự
+  // hai yêu cầu về trước sau, nên có những thứ tự làm lỗi bị bỏ qua và ô chọn nhánh nằm trống.
+  const [branchesError, setBranchesError] = useState('');
   const branchesLoadedRef = useRef(false);
   const branchesLoadingRef = useRef(false);
-  // Kết quả của lần tải cây MỚI NHẤT (không phải của lần đã phát yêu cầu nhánh): quyết định có
-  // báo riêng lỗi tải nhánh hay không
-  const lastTreeOkRef = useRef(false);
+
+  const loadBranches = useCallback(async () => {
+    if (branchesLoadingRef.current) return;
+    branchesLoadingRef.current = true;
+    try {
+      setBranches(await api.get<Branch[]>('/branches'));
+      branchesLoadedRef.current = true;
+      setBranchesError('');
+    } catch (err) {
+      setBranchesError(`Không tải được danh sách nhánh: ${(err as Error).message}`);
+    }
+    branchesLoadingRef.current = false;
+  }, []);
 
   const loadTree = useCallback(async () => {
     if (loadingRef.current) return;
     loadingRef.current = true;
-
-    // Nhánh đi song song nhưng cây KHÔNG chờ nó: /branches chậm hay treo thì cây vẫn hiện và vẫn
-    // nhận các lần làm mới kế tiếp. Gắn sẵn then/catch để lỗi của nó không thành rejection vô chủ.
-    let branchesResult: Promise<{ branches: Branch[] } | { error: Error }> | null = null;
-    if (!branchesLoadedRef.current && !branchesLoadingRef.current) {
-      branchesLoadingRef.current = true;
-      branchesResult = api.get<Branch[]>('/branches')
-        .then(loaded => ({ branches: loaded }), (err: unknown) => ({ error: err as Error }));
-    }
-
+    // Nhánh chưa tải được thì mọi lần tải cây (lần đầu, "Thử lại", làm mới qua socket) đều thử lại.
+    // Chạy song song, cây không chờ: /branches chậm hay treo thì cây vẫn hiện.
+    if (!branchesLoadedRef.current) void loadBranches();
     try {
       const { nodes: ns, edges: es } = await api.get<{ nodes: FamilyNode[]; edges: Relationship[] }>('/family/tree');
       setNodes(ns); setEdges(es);
       setTreeError('');
       hasTreeRef.current = true;
-      lastTreeOkRef.current = true;
     } catch (err) {
       const message = `Không tải được cây gia phả: ${(err as Error).message}`;
       // Chưa có cây nào để hiện: lỗi nằm lại trên trang thay cho câu "Cây gia phả trống".
       // Đang hiện cây cũ: giữ cây, báo bằng toast là dữ liệu chưa được làm mới.
       if (hasTreeRef.current) showToast(message, 'error');
       else setTreeError(message);
-      lastTreeOkRef.current = false;
     }
     loadingRef.current = false;
     setLoading(false);
-
-    if (!branchesResult) return;
-    const result = await branchesResult;
-    branchesLoadingRef.current = false;
-    if ('branches' in result) {
-      setBranches(result.branches);
-      branchesLoadedRef.current = true;
-    } else if (lastTreeOkRef.current) {
-      // Cây và nhánh thường hỏng cùng lúc (mất mạng): cây đang báo lỗi thì không báo thêm, lần tải
-      // cây kế tiếp sẽ thử lại nhánh. Cây đang hiện bình thường (kể cả nhờ một lần "Thử lại" chạy
-      // xong trong lúc yêu cầu nhánh này còn chờ) thì phải nói rõ là nhánh chưa tải được.
-      showToast(`Không tải được danh sách nhánh: ${result.error.message}`, 'error');
-    }
-  }, [showToast]);
+  }, [showToast, loadBranches]);
 
   const loadPendingCount = useCallback(async () => {
     try {
@@ -282,6 +272,14 @@ export function FamilyTree() {
               className="ml-auto text-xs text-amber-500 hover:text-amber-700 dark:hover:text-amber-300 hover:underline">
               Xem toàn bộ
             </button>
+          </div>
+        )}
+
+        {/* Lỗi tải nhánh. Khi cây cũng đang báo lỗi thì ẩn: nút "Thử lại" của cây tải lại cả hai. */}
+        {branchesError && !treeError && (
+          <div role="alert" className="flex items-center gap-3 px-4 sm:px-6 py-2 text-sm text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/40 border-b border-red-100 dark:border-red-900/60">
+            <span className="flex-1 min-w-0">{branchesError}</span>
+            <button type="button" onClick={loadBranches} className="flex-shrink-0 underline hover:no-underline">Thử lại</button>
           </div>
         )}
 
