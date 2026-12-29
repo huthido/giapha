@@ -42,16 +42,18 @@ export function recordPersonalUpload(ownerUserId: string, url: unknown): void {
 }
 
 /**
- * Người đang mở gia đình `familyId` có được tải file này không: file của chính gia đình đó, ảnh cá
- * nhân của chính họ, hoặc ảnh cá nhân của một thành viên gia đình đó.
+ * Người `userId` đang mở gia đình `familyId` (null = chưa mở gia đình nào) có được tải file này
+ * không: file của chính gia đình đó, ảnh cá nhân của chính họ, hoặc ảnh cá nhân của một thành viên
+ * gia đình đó.
  */
-export function canReadUpload(session: { userId: string; familyId: string }, filename: string): boolean {
+export function canReadUpload(session: { userId: string; familyId: string | null }, filename: string): boolean {
   const row = db.prepare('SELECT family_id, owner_user_id FROM uploads WHERE filename = ?').get(filename) as
     { family_id: string | null; owner_user_id: string | null } | undefined;
   if (!row) return false;
+  if (row.owner_user_id && row.owner_user_id === session.userId) return true;
+  if (!session.familyId) return false;
   if (row.family_id === session.familyId) return true;
   if (!row.owner_user_id) return false;
-  if (row.owner_user_id === session.userId) return true;
   return !!db.prepare('SELECT 1 FROM family_members WHERE family_id = ? AND user_id = ?')
     .get(session.familyId, row.owner_user_id);
 }

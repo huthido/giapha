@@ -52,6 +52,18 @@ export const upload = multer({
   fileFilter,
 });
 
+/**
+ * Xoá các file tạm multer đã ghi xuống đĩa khi yêu cầu bị từ chối trước lúc xử lý ảnh (không có
+ * quyền, album không tồn tại…): không thì mỗi yêu cầu bị từ chối để lại file rác trong uploads/.
+ */
+export function discardTempFiles(files: readonly Express.Multer.File[] | undefined): void {
+  for (const file of files ?? []) {
+    fs.unlink(file.path, (err) => {
+      if (err && err.code !== 'ENOENT') console.warn(`[upload] không xoá được file tạm ${file.path}:`, err);
+    });
+  }
+}
+
 // ── Image processing presets ─────────────────────────────────────────────────
 
 export type ImagePreset = 'avatar' | 'cover' | 'post' | 'photo';

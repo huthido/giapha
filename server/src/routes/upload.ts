@@ -1,12 +1,17 @@
-import { Router, Response } from 'express';
-import { verifyJWT, AuthRequest } from '../middleware/auth';
+import { Router } from 'express';
+import { requireFamily, inFamily } from '../middleware/auth';
 import { upload } from '../middleware/upload';
+import { recordFamilyUploads } from '../lib/uploads';
 
 const router = Router();
 
-router.post('/', verifyJWT, upload.single('file'), (req: AuthRequest, res: Response): void => {
+// POST /api/upload — tải một file lên (ảnh gửi trong tin nhắn). File thuộc về gia đình đang mở:
+// chỉ thành viên gia đình đó tải lại được qua GET /uploads/<tên>.
+router.post('/', requireFamily, upload.single('file'), inFamily((req, res): void => {
   if (!req.file) { res.status(400).json({ error: 'Không có file' }); return; }
-  res.json({ url: `/uploads/${req.file.filename}`, filename: req.file.filename });
-});
+  const url = `/uploads/${req.file.filename}`;
+  recordFamilyUploads(req.familyId, [url]);
+  res.json({ url, filename: req.file.filename });
+}));
 
 export default router;

@@ -9,7 +9,7 @@ import {
   memberInFamily, soleFamilyAccount, familyAdminCount, familyCountOf, hasContentInOtherFamily,
 } from '../lib/scope';
 import { recordPersonalUpload } from '../lib/uploads';
-import { disconnectAccount, disconnectMember, emitToFamily } from '../socket/rooms';
+import { disconnectAccount, emitToFamily } from '../socket/rooms';
 
 /**
  * Thành viên của GIA ĐÌNH ĐANG MỞ. Mọi route ở đây chỉ nhìn thấy và chỉ đụng tới người là thành
@@ -289,8 +289,10 @@ router.delete('/:id/membership', requireFamilyAdmin, inFamily((req, res): void =
     return null;
   }).immediate();
   if (refused) { res.status(refused.status).json({ error: refused.error }); return; }
-  // Socket của họ đang mở gia đình này phải rời ngay: không thì vẫn nhận tin nhắn, thông báo tới khi tải lại trang
-  disconnectMember(familyId, targetId);
+  // Ngắt MỌI socket của họ (client tự nối lại): socket đang mở gia đình này mà còn sống thì vẫn nằm
+  // trong phòng hội thoại, tiếp tục nhận tin nhắn tới khi họ tải lại trang. Nối lại thì việc vào
+  // phòng được kiểm lại theo tư cách thành viên; socket của họ ở gia đình khác nối lại bình thường.
+  disconnectAccount(targetId);
   emitToFamily(familyId, 'family:updated');
   console.log(`[auth] Quản trị viên ${req.userId} đã gỡ ${targetId} khỏi gia đình ${familyId}`);
   res.json({ ok: true });
