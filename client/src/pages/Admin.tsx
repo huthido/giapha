@@ -52,7 +52,7 @@ function MemberRow({ member, isSelf, adminCount, onRevokeAdmin, onGrantAdmin, on
             <p className="text-sm font-medium text-gray-800 dark:text-gray-100 truncate">
               {member.name}
               {isSelf && <span className="text-gray-400 font-normal ml-1">(bạn)</span>}
-              {member.managed_by && <span className="ml-1"><Baby size={12} className="inline text-blue-400" /></span>}
+              {member.managed_by && member.has_login === 0 && <span className="ml-1"><Baby size={12} className="inline text-blue-400" /></span>}
             </p>
             <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium flex-shrink-0 ${
               member.role === 'admin'

@@ -65,7 +65,9 @@ export function Profile() {
   const handleSave = async () => {
     try {
       const updated = await api.put<User>(`/users/${userId}`, form);
-      setProfile(updated);
+      // Gộp chứ không thay: phản hồi của PUT không mang các trường chỉ GET mới có (quan hệ với
+      // người xem, ngày tham gia), thay cả object thì chúng biến mất cho tới khi tải lại trang.
+      setProfile(p => p ? { ...p, ...updated } : updated);
       if (isMe) updateUser({ ...me!, ...updated });
       setEditing(false);
       showToast('Đã cập nhật hồ sơ', 'success');
@@ -159,7 +161,8 @@ export function Profile() {
             onClose={() => setShowGrantLogin(false)}
             userId={profile.id}
             userName={profile.name}
-            onGranted={() => setProfile(p => p ? { ...p, email: undefined } : p)}
+            // Từ giờ hồ sơ có đăng nhập riêng: người tạo hết thấy email và nhãn "được quản lý" phải mất
+            onGranted={() => setProfile(p => p ? { ...p, email: undefined, has_login: 1 } : p)}
           />
         )}
 

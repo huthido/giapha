@@ -92,9 +92,10 @@ router.put('/:id', verifyJWT, (req: AuthRequest, res: Response): void => {
   if (sets.length) {
     db.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).run(...values, targetId);
   }
+  // has_login đi kèm managed_by: client quyết định nhãn "Tài khoản được quản lý" từ cả hai
   const user = db.prepare(
-    'SELECT id, name, email, role, avatar, bio, date_of_birth, phone, address, cover_photo, managed_by, gender, hometown, occupation, death_date FROM users WHERE id = ?'
-  ).get(targetId);
+    `SELECT id, name, email, role, avatar, bio, date_of_birth, phone, address, cover_photo, managed_by, gender, hometown, occupation, death_date, ${HAS_LOGIN_COL} FROM users WHERE id = ?`
+  ).get(MANAGED_EMAIL_SUFFIX, targetId);
   res.json(user);
 });
 
