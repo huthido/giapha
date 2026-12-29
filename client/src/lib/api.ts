@@ -23,6 +23,20 @@ function httpErrorMessage(status: number): string {
   return `Yêu cầu không thành công (mã ${status})`;
 }
 
+/**
+ * Server đã trả lời nhưng từ chối (mã 4xx/5xx). Mang theo mã trạng thái để nơi gọi phân biệt
+ * "yêu cầu này sai" (4xx) với "máy chủ đang hỏng" (5xx). Lỗi không tới được server hoặc bị huỷ vì
+ * quá giờ KHÔNG phải ApiError.
+ */
+export class ApiError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getToken();
   const headers: Record<string, string> = {
@@ -55,7 +69,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
       localStorage.removeItem('giapha_token');
       window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
     }
-    throw new Error(message || httpErrorMessage(res.status));
+    throw new ApiError(message || httpErrorMessage(res.status), res.status);
   }
   try {
     return await res.json() as T;

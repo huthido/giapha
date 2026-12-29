@@ -1,10 +1,11 @@
 import { useState, useEffect, type FormEvent } from 'react';
 import { useSearchParams, useNavigate, Link } from 'react-router-dom';
 import { GitBranch, Eye, EyeOff, UserCheck, AlertCircle } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, ApiError, SESSION_LOAD_TIMEOUT_MS, timeoutSignal } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
 import type { User } from '../types';
 import { useToast } from '../components/ui/Toast';
+import { savePendingInvite, clearPendingInvite } from '../lib/pendingInvite';
 import { ThemeToggle } from '../components/ui/ThemeToggle';
 import { Avatar } from '../components/ui/Avatar';
 import { formatDate } from '../lib/utils';
@@ -35,8 +36,13 @@ export function Join() {
   const { showToast } = useToast();
 
   const [preview, setPreview] = useState<InvitePreview | null>(null);
-  const [previewError, setPreviewError] = useState('');
-  const [previewLoading, setPreviewLoading] = useState(true);
+  // retryable: chưa TẢI được lời mời (mất mạng, máy chủ lỗi, quá giờ) — lời mời có thể vẫn còn
+  // hiệu lực nên cho thử lại; không retryable: server đã trả lời dứt khoát là lời mời không dùng được.
+  const [previewFailure, setPreviewFailure] = useState<{ message: string; retryable: boolean } | null>(
+    () => token ? null : { message: 'Link mời không hợp lệ', retryable: false },
+  );
+  const [previewLoading, setPreviewLoading] = useState(() => !!token);
+  const [previewAttempt, setPreviewAttempt] = useState(0);
 
   const [mode, setMode] = useState<Mode>('register');
   const [name, setName] = useState('');
@@ -47,21 +53,48 @@ export function Join() {
   const [accepting, setAccepting] = useState(false);
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    if (!token) { setPreviewError('Link mời không hợp lệ'); setPreviewLoading(false); return; }
-    api.get<InvitePreview>(`/invites/preview/${token}`)
-      .then(data => { setPreview(data); setName(data.invitee_name ?? ''); })
-      .catch((err: unknown) => setPreviewError(err instanceof Error ? err.message : 'Lỗi tải lời mời'))
-      .finally(() => setPreviewLoading(false));
-  }, [token]);
+    if (!token) return;
+    let stale = false;
+    // Có giới hạn chờ: máy chủ treo thì thành lỗi thử lại được, không quay mãi
+    const timeout = timeoutSignal(SESSION_LOAD_TIMEOUT_MS);
+    api.get<InvitePreview>(`/invites/preview/${token}`, timeout.signal)
+      .then(data => {
+        if (stale) return;
+        setPreview(data);
+        setName(data.invitee_name ?? '');
+      })
+      .catch((err: unknown) => {
+        if (stale) return;
+        // Chỉ câu trả lời 4xx của server mới nói lên điều gì về lời mời; còn lại là hỏng đường truyền
+        const rejected = err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 429;
+        if (!rejected) console.error('[join] Chưa tải được lời mời', err);
+        const timedOut = err instanceof DOMException && err.name === 'AbortError';
+        setPreviewFailure({
+          message: timedOut ? 'Máy chủ phản hồi quá chậm' : err instanceof Error ? err.message : 'Lỗi tải lời mời',
+          retryable: !rejected,
+        });
+      })
+      .finally(() => {
+        timeout.cancel();
+        if (!stale) setPreviewLoading(false);
+      });
+    return () => { stale = true; timeout.cancel(); };
+  }, [token, previewAttempt]);
 
-  // Lưu invite token trước khi redirect OAuth
-  const oauthLink = (provider: 'google' | 'facebook') => {
-    localStorage.setItem('pending_invite', token);
-    return `${SERVER}/api/auth/${provider}`;
+  const retryPreview = () => {
+    setPreviewFailure(null);
+    setPreviewLoading(true);
+    setPreviewAttempt(n => n + 1);
   };
 
+  // Đăng nhập Google/Facebook rời khỏi trang này; mã mời được gửi cho trang /auth/callback (xem
+  // lib/pendingInvite). Chỉ lưu LÚC BẤM (không phải lúc hiển thị link), và mọi cách nhận lời mời
+  // khác đều xoá nó: mã còn sót sẽ bị lần đăng nhập Google/Facebook sau trên máy này đem ra dùng.
+  const oauthLink = (provider: 'google' | 'facebook') => `${SERVER}/api/auth/${provider}`;
+  const rememberInviteForOAuth = () => savePendingInvite(token);
+
   const acceptInvite = async (authToken: string, userObj: User) => {
+    clearPendingInvite();
     login(authToken, userObj);
     try {
       await api.post(`/invites/accept/${token}`);
@@ -74,6 +107,7 @@ export function Join() {
 
   const handleAcceptAsLoggedIn = async () => {
     if (!user) return;
+    clearPendingInvite();
     setAccepting(true);
     try {
       await api.post(`/invites/accept/${token}`);
@@ -127,16 +161,30 @@ export function Join() {
     );
   }
 
-  if (previewError) {
+  if (previewFailure || !preview) {
+    const retryable = previewFailure?.retryable ?? true;
     return (
       <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-amber-50 to-orange-50 dark:from-gray-950 dark:to-gray-900 p-4">
-        <div className="bg-white dark:bg-gray-900 rounded-3xl shadow-xl w-full max-w-sm p-8 text-center border border-gray-100 dark:border-gray-800">
+        <div role="alert" className="bg-white dark:bg-gray-900 rounded-3xl shadow-xl w-full max-w-sm p-8 text-center border border-gray-100 dark:border-gray-800">
           <AlertCircle size={40} className="text-red-400 mx-auto mb-4" />
-          <h2 className="text-lg font-bold text-gray-800 dark:text-gray-100 mb-2">Lời mời không hợp lệ</h2>
-          <p className="text-gray-500 dark:text-gray-400 text-sm mb-6">{previewError}</p>
-          <Link to="/login" className="inline-block px-6 py-3 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-sm font-medium transition-colors">
-            Về trang đăng nhập
-          </Link>
+          <h2 className="text-lg font-bold text-gray-800 dark:text-gray-100 mb-2">
+            {retryable ? 'Chưa tải được lời mời' : 'Lời mời không hợp lệ'}
+          </h2>
+          <p className="text-gray-500 dark:text-gray-400 text-sm mb-6">{previewFailure?.message ?? 'Lỗi tải lời mời'}</p>
+          <div className="flex flex-wrap justify-center gap-2">
+            {retryable && (
+              <button onClick={retryPreview}
+                className="px-6 py-3 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-sm font-medium transition-colors">
+                Thử lại
+              </button>
+            )}
+            <Link to={user ? '/' : '/login'}
+              className={retryable
+                ? 'px-6 py-3 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 rounded-xl text-sm font-medium transition-colors hover:bg-gray-50 dark:hover:bg-gray-800'
+                : 'px-6 py-3 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-sm font-medium transition-colors'}>
+              {user ? 'Về trang chủ' : 'Về trang đăng nhập'}
+            </Link>
+          </div>
         </div>
       </div>
     );
@@ -286,11 +334,11 @@ export function Join() {
                   </div>
                 </div>
 
-                <a href={oauthLink('google')}
+                <a href={oauthLink('google')} onClick={rememberInviteForOAuth}
                   className="flex items-center justify-center gap-3 w-full py-3 px-4 border border-gray-200 dark:border-gray-700 rounded-xl text-sm font-medium text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-800 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors min-h-[48px]">
                   <GoogleIcon /> Tiếp tục với Google
                 </a>
-                <a href={oauthLink('facebook')}
+                <a href={oauthLink('facebook')} onClick={rememberInviteForOAuth}
                   className="flex items-center justify-center gap-3 w-full py-3 px-4 border border-gray-200 dark:border-gray-700 rounded-xl text-sm font-medium text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-800 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors min-h-[48px]">
                   <FacebookIcon /> Tiếp tục với Facebook
                 </a>

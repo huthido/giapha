@@ -1,8 +1,9 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api, SESSION_LOAD_TIMEOUT_MS, timeoutSignal } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../components/ui/Toast';
+import { takePendingInvite } from '../lib/pendingInvite';
 import type { User } from '../types';
 
 /** Câu lý do để ghép vào thông báo; yêu cầu bị huỷ vì quá giờ thì nói rõ là máy chủ chậm. */
@@ -17,13 +18,31 @@ export function AuthCallback() {
   const { login, logout } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
+  const started = useRef(false);
 
   useEffect(() => {
+    // Chạy đúng một lần cho mỗi lần mở trang: các bước dưới đây tiêu thụ mã mời và điều hướng,
+    // chạy lặp (StrictMode gọi effect hai lần khi dev) thì lần sau sẽ giẫm lên kết quả lần trước.
+    if (started.current) return;
+    started.current = true;
+
     const token = params.get('token');
     const error = params.get('error');
 
+    // Đi từ trang /join sang thì có mã mời gửi kèm (xem lib/pendingInvite). Mã chỉ dành cho lần
+    // đăng nhập này nên lấy ra là xoá, DÙ đăng nhập thành hay hỏng: để sót lại thì người đăng nhập
+    // sau trên cùng máy sẽ vô tình nhận lời mời của người khác. Hỏng ở bước nào cũng đưa về trang
+    // lời mời để tự thử lại.
+    const pendingInvite = takePendingInvite();
+    const invitePage = pendingInvite ? `/join?token=${encodeURIComponent(pendingInvite)}` : null;
+
     if (error || !token) {
-      navigate('/login?error=oauth_failed', { replace: true });
+      if (invitePage) {
+        showToast('Đăng nhập qua mạng xã hội thất bại', 'error');
+        navigate(invitePage, { replace: true });
+      } else {
+        navigate('/login?error=oauth_failed', { replace: true }); // trang đăng nhập tự báo lỗi này
+      }
       return;
     }
 
@@ -43,7 +62,7 @@ export function AuthCallback() {
         // Google/Facebook đã xác nhận xong, hỏng ở phía máy chủ của mình: nói đúng lý do thay vì
         // "đăng nhập qua mạng xã hội thất bại" (không kèm ?error để trang đăng nhập khỏi báo thêm).
         showToast(`Chưa đăng nhập được: ${reasonOf(err)}`, 'error');
-        navigate('/login', { replace: true });
+        navigate(invitePage ?? '/login', { replace: true });
         return;
       } finally {
         meTimeout.cancel();
@@ -51,14 +70,10 @@ export function AuthCallback() {
 
       login(token, user);
 
-      // Đi từ trang /join sang: nhận luôn lời mời. Mã mời chỉ dành cho lần đăng nhập này nên xoá
-      // ngay, kẻo người đăng nhập sau trên cùng máy vô tình nhận lời mời của người khác.
-      const pendingInvite = localStorage.getItem('pending_invite');
-      if (!pendingInvite) {
+      if (!pendingInvite || !invitePage) {
         navigate('/', { replace: true });
         return;
       }
-      localStorage.removeItem('pending_invite');
       const inviteTimeout = timeoutSignal(SESSION_LOAD_TIMEOUT_MS);
       try {
         await api.post(`/invites/accept/${pendingInvite}`, undefined, inviteTimeout.signal);
@@ -68,7 +83,7 @@ export function AuthCallback() {
         console.error('[auth] Đã đăng nhập nhưng chưa nhận được lời mời', err);
         showToast(`Đã đăng nhập, nhưng chưa nhận được lời mời: ${reasonOf(err)}`, 'error');
         // Về lại trang lời mời: còn hiệu lực thì bấm nhận lại được, hết thì trang đó nói rõ lý do
-        navigate(`/join?token=${encodeURIComponent(pendingInvite)}`, { replace: true });
+        navigate(invitePage, { replace: true });
       } finally {
         inviteTimeout.cancel();
       }
