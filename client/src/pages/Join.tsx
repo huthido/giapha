@@ -14,7 +14,7 @@ import { formatDate } from '../lib/utils';
 import { OwnPasswordField } from '../components/auth/OwnPasswordField';
 import {
   needsOwnPassword, ownPasswordBody, ownPasswordReady, EMPTY_OWN_PASSWORD,
-  rememberPasswordMaybeChanged, passwordMaybeChangedNotice,
+  rememberPasswordMaybeChanged, passwordMaybeChangedNotice, REGISTER_PASSWORD_MIN_LENGTH,
 } from '../lib/ownPassword';
 import type { OwnPasswordState } from '../lib/ownPassword';
 
@@ -172,10 +172,10 @@ export function Join() {
    * trang nói đúng lý do thay vì để họ bấm mãi. Thử lại là an toàn kể cả khi lần trước server đã
    * nhận mà phản hồi không về tới đây: server trả lại token của gia đình đó cho chính người đã nhận.
    */
-  const joinFamily = async (account: User): Promise<FamilySession | null> => {
+  const joinFamily = async (account: User, withOwnPassword: boolean): Promise<FamilySession | null> => {
     clearPendingInvite();
     const timeout = timeoutSignal(SESSION_LOAD_TIMEOUT_MS);
-    const sentPassword = ownPasswordNeeded && ownPasswordReady(ownPassword) ? ownPassword : undefined;
+    const sentPassword = withOwnPassword && ownPasswordNeeded && ownPasswordReady(ownPassword) ? ownPassword : undefined;
     try {
       return await api.post<FamilySession>(
         `/invites/accept/${token}`, sentPassword ? ownPasswordBody(sentPassword) : undefined, timeout.signal,
@@ -196,7 +196,12 @@ export function Join() {
       // được, hay lỗi 5xx (proxy / máy chủ hỏng sau khi đã ghi xong) thì không biết đã nhận hay chưa.
       const refused = err instanceof ApiError && err.status >= 400 && err.status < 500;
       // Để lại cờ cho màn hình đăng nhập nhắc lại (toast tự tắt sau vài giây), xem lib/ownPassword
-      if (sentPassword && !refused) rememberPasswordMaybeChanged(account.email);
+      if (sentPassword && !refused) {
+        rememberPasswordMaybeChanged(account.email);
+        // Nếu phiên bị thu hồi, biểu mẫu đăng nhập của trang này hiện lại: đừng để sẵn trong đó
+        // mật khẩu vừa gõ lúc nãy, giờ có thể đã là mật khẩu cũ
+        setPassword('');
+      }
       showToast(refused
         ? `Chưa nhận được lời mời: ${reason}`
         : sentPassword
@@ -216,10 +221,17 @@ export function Join() {
     // login() làm trang đổi ngay sang nhánh "đã đăng nhập" có nút "Chấp nhận lời mời": khoá nút đó
     // trong lúc yêu cầu nhận đang chạy, kẻo bấm thêm lần nữa.
     setAccepting(true);
+    // Vừa đăng nhập: cặp mật khẩu còn nhớ từ một phiên trước trên trang này (phiên đó có thể đã
+    // đổi mật khẩu xong rồi bị thu hồi) không còn đúng nữa. Gửi lại nó thì "mật khẩu hiện tại"
+    // sai, bị tính là một lần đoán mật khẩu, và người đã ở trong gia đình bị giữ lại ở ô đặt mật
+    // khẩu. Lần gọi đầu sau khi đăng nhập luôn KHÔNG kèm mật khẩu: đã nhận lời mời rồi thì server
+    // trả token ngay, chưa nhận thì server đòi và ô đặt mật khẩu hiện lại từ đầu.
+    setOwnPasswordNeeded(false);
+    setOwnPassword(EMPTY_OWN_PASSWORD);
     try {
       login(authToken, userObj);
       // userObj chứ không phải `user` của context: state chưa kịp đổi trong lần vẽ này
-      const joined = await joinFamily(userObj);
+      const joined = await joinFamily(userObj, false);
       if (!joined) return;
       login(joined.token, {
         ...userObj,
@@ -241,7 +253,7 @@ export function Join() {
     if (!user) return;
     setAccepting(true);
     try {
-      const joined = await joinFamily(user);
+      const joined = await joinFamily(user, true);
       // Người đang đăng nhập có thể đang mở một gia đình khác trong tab này: tải lại cả trang với
       // token mới để không sót dữ liệu của gia đình cũ trong bộ nhớ (như khi đổi gia đình).
       if (joined) adoptFamilySession(joined);
@@ -252,7 +264,7 @@ export function Join() {
 
   const handleRegister = async (e: FormEvent) => {
     e.preventDefault();
-    if (password.length < 6) { showToast('Mật khẩu tối thiểu 6 ký tự', 'error'); return; }
+    if (password.length < REGISTER_PASSWORD_MIN_LENGTH) { showToast(`Mật khẩu tối thiểu ${REGISTER_PASSWORD_MIN_LENGTH} ký tự`, 'error'); return; }
     setSubmitting(true);
     try {
       const { token: authToken, user: userObj } = await api.post<{ token: string; user: User }>('/auth/register', {
@@ -441,7 +453,7 @@ export function Join() {
                     <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5">Mật khẩu</label>
                     <div className="relative">
                       <input type={showPw ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)} required
-                        placeholder="Tối thiểu 6 ký tự" className={`${inputClass} pr-11`} />
+                        placeholder={`Tối thiểu ${REGISTER_PASSWORD_MIN_LENGTH} ký tự`} className={`${inputClass} pr-11`} />
                       <button type="button" onClick={() => setShowPw(s => !s)}
                         className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300">
                         {showPw ? <EyeOff size={18} /> : <Eye size={18} />}

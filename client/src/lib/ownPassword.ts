@@ -11,6 +11,8 @@ export const OWN_PASSWORD_REQUIRED = 'own_password_required';
 
 /** Khớp newPasswordError của server. */
 export const OWN_PASSWORD_MIN_LENGTH = 8;
+/** Độ dài tối thiểu của mật khẩu khi đăng ký; phải khớp POST /auth/register ở máy chủ. */
+export const REGISTER_PASSWORD_MIN_LENGTH = 8;
 
 export const needsOwnPassword = (err: unknown): boolean =>
   err instanceof ApiError && err.code === OWN_PASSWORD_REQUIRED;

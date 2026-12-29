@@ -8,6 +8,7 @@ import type { User } from '../types';
 import { useToast } from '../components/ui/Toast';
 import { ThemeToggle } from '../components/ui/ThemeToggle';
 import { OAuthButtons } from '../components/auth/OAuthButtons';
+import { REGISTER_PASSWORD_MIN_LENGTH } from '../lib/ownPassword';
 
 export function Register() {
   const [name, setName] = useState('');
@@ -21,7 +22,7 @@ export function Register() {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (password.length < 6) { showToast('Mật khẩu tối thiểu 6 ký tự', 'error'); return; }
+    if (password.length < REGISTER_PASSWORD_MIN_LENGTH) { showToast(`Mật khẩu tối thiểu ${REGISTER_PASSWORD_MIN_LENGTH} ký tự`, 'error'); return; }
     setLoading(true);
     try {
       const { token, user } = await api.post<{ token: string; user: User }>('/auth/register', { name, email, password });
@@ -61,7 +62,7 @@ export function Register() {
             <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5">Mật khẩu</label>
             <div className="relative">
               <input type={showPw ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)} required
-                placeholder="Tối thiểu 6 ký tự" className={`${inputClass} pr-11`} />
+                placeholder={`Tối thiểu ${REGISTER_PASSWORD_MIN_LENGTH} ký tự`} className={`${inputClass} pr-11`} />
               <button type="button" onClick={() => setShowPw(s => !s)}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300">
                 {showPw ? <EyeOff size={18} /> : <Eye size={18} />}
