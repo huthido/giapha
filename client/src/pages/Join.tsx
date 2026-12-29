@@ -1,5 +1,6 @@
 import { useState, useEffect, type FormEvent } from 'react';
-import { useSearchParams, useNavigate, Link } from 'react-router-dom';
+import { useSearchParams, useNavigate, useLocation, Link } from 'react-router-dom';
+import type { OAuthNoticeState } from '../lib/oauthErrors';
 import { GitBranch, Eye, EyeOff, UserCheck, AlertCircle } from 'lucide-react';
 import { api, ApiError, SESSION_LOAD_TIMEOUT_MS, timeoutSignal } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
@@ -44,7 +45,10 @@ export function Join() {
   const [previewLoading, setPreviewLoading] = useState(() => !!token);
   const [previewAttempt, setPreviewAttempt] = useState(0);
 
-  const [mode, setMode] = useState<Mode>('register');
+  // Lời nhắc do trang đăng nhập gửi sang khi đăng nhập Google/Facebook bị từ chối vì email đã có
+  // tài khoản (xem lib/oauthErrors). Người đó đã có tài khoản nên mở sẵn tab đăng nhập.
+  const oauthNotice = (useLocation().state as OAuthNoticeState | null)?.oauthNotice ?? '';
+  const [mode, setMode] = useState<Mode>(() => (oauthNotice ? 'login' : 'register'));
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -257,6 +261,12 @@ export function Join() {
                 <h1 className="text-xl font-bold text-gray-800 dark:text-gray-100">Tham gia gia đình</h1>
                 <p className="text-gray-500 dark:text-gray-400 text-sm mt-1">Đăng ký hoặc đăng nhập để kết nối</p>
               </div>
+
+              {oauthNotice && (
+                <div role="alert" className="mb-5 px-4 py-3 rounded-xl text-sm bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200">
+                  {oauthNotice}
+                </div>
+              )}
 
               {/* Tab switch */}
               <div className="flex rounded-xl bg-gray-100 dark:bg-gray-800 p-1 mb-5">

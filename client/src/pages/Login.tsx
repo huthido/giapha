@@ -9,6 +9,8 @@ import { useToast } from '../components/ui/Toast';
 import { ThemeToggle } from '../components/ui/ThemeToggle';
 import { OAuthButtons } from '../components/auth/OAuthButtons';
 import { takePendingInvite } from '../lib/pendingInvite';
+import { EMAIL_IN_USE, emailInUseMessage } from '../lib/oauthErrors';
+import type { OAuthNoticeState } from '../lib/oauthErrors';
 import { useSearchParams } from 'react-router-dom';
 
 export function Login() {
@@ -25,15 +27,29 @@ export function Login() {
   // quả trả về — xem routes/oauth.ts): máy chủ đưa thẳng về đây kèm ?error=oauth_failed. Báo một lần rồi bỏ tham số khỏi địa chỉ để tải lại không báo nữa.
   // Nếu lần đăng nhập đó xuất phát từ một lời mời thì đưa về lại trang lời mời để thử lại; mã mời
   // tạm lấy ra là xoá, không để lại cho người đăng nhập sau trên cùng máy.
-  const oauthFailed = searchParams.get('error') === 'oauth_failed';
+  //
+  // ?error=email_in_use: máy chủ từ chối vì email của tài khoản Google/Facebook đó đã có tài khoản
+  // khác ở đây. Lời nhắc nói rõ phải đăng nhập bằng cách nào nên hiện CỐ ĐỊNH trên trang (đọc một
+  // lần từ địa chỉ lúc mở trang, giữ lại sau khi tham số bị bỏ), không dùng toast tự tắt.
+  const oauthError = searchParams.get('error');
+  const oauthFailed = oauthError === 'oauth_failed' || oauthError === EMAIL_IN_USE;
+  const [emailInUseNotice] = useState(() => (
+    searchParams.get('error') === EMAIL_IN_USE ? emailInUseMessage(searchParams.get('via')) : ''
+  ));
   const oauthFailureHandled = useRef(false);
   useEffect(() => {
     if (!oauthFailed || oauthFailureHandled.current) return;
     oauthFailureHandled.current = true;
-    showToast('Đăng nhập qua mạng xã hội thất bại', 'error');
+    if (!emailInUseNotice) showToast('Đăng nhập qua mạng xã hội thất bại', 'error');
     const pendingInvite = takePendingInvite();
-    navigate(pendingInvite ? `/join?token=${encodeURIComponent(pendingInvite)}` : '/login', { replace: true });
-  }, [oauthFailed, showToast, navigate]);
+    if (pendingInvite) {
+      // Trang lời mời có sẵn ô đăng nhập: lời nhắc đi theo sang đó
+      const state: OAuthNoticeState = { oauthNotice: emailInUseNotice || undefined };
+      navigate(`/join?token=${encodeURIComponent(pendingInvite)}`, { replace: true, state });
+    } else {
+      navigate('/login', { replace: true });
+    }
+  }, [oauthFailed, emailInUseNotice, showToast, navigate]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -60,6 +76,12 @@ export function Login() {
           <h1 className="text-2xl font-bold text-gray-800 dark:text-gray-100">Chào mừng trở lại</h1>
           <p className="text-gray-500 dark:text-gray-400 text-sm mt-1">Đăng nhập để kết nối với gia đình</p>
         </div>
+
+        {emailInUseNotice && (
+          <div role="alert" className="mb-5 px-4 py-3 rounded-xl text-sm bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200">
+            {emailInUseNotice}
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>

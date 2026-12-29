@@ -34,6 +34,22 @@ const PROVIDER_CONFIGURED: Record<OAuthProvider, boolean> = {
 
 // ── Shared: find-or-create user from OAuth profile ────────────────────────────
 
+/** Cách đăng nhập mà tài khoản đang giữ email đó dùng được; 'other' = không có cách nào ở trên. */
+type ExistingLogin = 'password' | OAuthProvider | 'other';
+
+/**
+ * Email của tài khoản Google/Facebook vừa đăng nhập đã thuộc về một tài khoản khác ở đây, chưa nối
+ * với tài khoản Google/Facebook này. KHÔNG tự nối theo email: ai cũng đăng ký được bằng email của
+ * người khác (không có bước xác minh email), nên nếu tự nối thì kẻ đăng ký trước sẽ dùng chung tài
+ * khoản với chủ email thật, vẫn vào được bằng mật khẩu của hắn. Chủ tài khoản đăng nhập bằng cách
+ * họ vẫn dùng; route báo cho họ biết đó là cách nào.
+ */
+class EmailInUseError extends Error {
+  constructor(readonly existingUserId: string, readonly existingLogin: ExistingLogin) {
+    super('Email đã thuộc về một tài khoản khác');
+  }
+}
+
 function findOrCreate(opts: {
   provider: 'google' | 'facebook';
   providerId: string;
@@ -50,13 +66,16 @@ function findOrCreate(opts: {
   let user = db.prepare(`SELECT * FROM users WHERE ${idCol} = ?`).get(providerId) as any;
   if (user) return user;
 
-  // 2. Find by email and link
+  // 2. Email đã có tài khoản khác: từ chối, không nối (xem EmailInUseError)
   if (email) {
-    user = db.prepare('SELECT * FROM users WHERE email = ?').get(email) as any;
-    if (user) {
-      db.prepare(`UPDATE users SET ${idCol} = ?, oauth_avatar = COALESCE(oauth_avatar, ?) WHERE id = ?`)
-        .run(providerId, avatar, user.id);
-      return db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
+    const existing = db.prepare('SELECT id, password, google_id, facebook_id FROM users WHERE email = ?').get(email) as
+      { id: string; password: string; google_id: string | null; facebook_id: string | null } | undefined;
+    if (existing) {
+      const existingLogin: ExistingLogin = hasPasswordLogin(existing.password) ? 'password'
+        : existing.google_id ? 'google'
+        : existing.facebook_id ? 'facebook'
+        : 'other';
+      throw new EmailInUseError(existing.id, existingLogin);
     }
   }
 
@@ -234,6 +253,13 @@ function oauthFail(_req: Request, res: Response) {
 // dẫn /api/auth với các route JSON, lỗi của chúng không được biến thành chuyển hướng.
 function oauthError(err: unknown, req: Request, res: Response, next: NextFunction) {
   if (res.headersSent) { next(err); return; }
+  if (err instanceof EmailInUseError) {
+    // Không phải sự cố: người dùng cần biết phải đăng nhập bằng cách nào. Chỉ đưa mã lên địa chỉ,
+    // không đưa email.
+    console.log(`[oauth] Từ chối nối theo email: tài khoản ${err.existingUserId} đang giữ email này (đăng nhập bằng ${err.existingLogin})`);
+    res.redirect(`${CLIENT_ORIGIN}/login?error=email_in_use&via=${err.existingLogin}`);
+    return;
+  }
   console.error(`[oauth] Đăng nhập qua mạng xã hội gặp lỗi (${req.method} ${req.path})`, err);
   oauthFail(req, res);
 }
