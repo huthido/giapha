@@ -27,6 +27,8 @@ interface Member {
   occupation: string | null;
   /** 1 khi tài khoản đăng nhập bằng mật khẩu (không phải hồ sơ được quản lý hay chỉ có Google/Facebook). */
   has_password?: number;
+  /** 0 khi hồ sơ chưa có đăng nhập riêng (người tạo còn thay mặt). */
+  has_login?: number;
 }
 
 function MemberRow({ member, isSelf, adminCount, onRevokeAdmin, onGrantAdmin, onDelete, onResetPassword }: {
@@ -110,7 +112,7 @@ function MemberRow({ member, isSelf, adminCount, onRevokeAdmin, onGrantAdmin, on
           {member.occupation && <span>💼 {member.occupation}</span>}
           {member.address    && <span>📍 {member.address}</span>}
           <span className="text-gray-400 dark:text-gray-600">Tham gia: {formatDate(member.created_at)}</span>
-          {member.managed_by && <span className="text-blue-400">Tài khoản được quản lý</span>}
+          {member.managed_by && member.has_login === 0 && <span className="text-blue-400">Tài khoản được quản lý</span>}
         </div>
       )}
     </div>

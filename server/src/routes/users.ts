@@ -4,7 +4,7 @@ import db from '../db/database';
 import { verifyJWT, requireAdmin, isAdmin, AuthRequest } from '../middleware/auth';
 import { upload, processImage } from '../middleware/upload';
 import { asyncHandler } from '../lib/safe';
-import { isManagedEmail } from '../lib/relations';
+import { isManagedEmail, MANAGED_EMAIL_SUFFIX } from '../lib/relations';
 import { passwordLimiter, confirmOwnIdentity } from '../lib/passwords';
 
 const router = Router();
@@ -31,14 +31,22 @@ function canEditProfile(requesterId: string | undefined, targetId: string): bool
   return !!target?.managed_by && target.managed_by === requesterId && isManagedEmail(target.email);
 }
 
+/**
+ * Cột has_login: 0 khi hồ sơ còn dùng email nội bộ (chưa có đăng nhập riêng), cùng nghĩa với cột
+ * cùng tên của GET /family/tree. Client cần nó để chỉ gắn nhãn "Tài khoản được quản lý" cho hồ sơ
+ * còn được người tạo thay mặt — người xem thường không được thấy email nên không tự suy ra được.
+ * Câu lệnh dùng cột này phải truyền MANAGED_EMAIL_SUFFIX làm tham số ĐẦU TIÊN.
+ */
+const HAS_LOGIN_COL = "CASE WHEN email LIKE '%' || ? THEN 0 ELSE 1 END AS has_login";
+
 router.get('/:id', verifyJWT, (req: AuthRequest, res: Response): void => {
   const editable = canEditProfile(req.userId, String(req.params.id));
-  const cols = 'id, name, avatar, bio, date_of_birth, phone, address, cover_photo, created_at, managed_by, gender, hometown, occupation, death_date';
+  const cols = `id, name, avatar, bio, date_of_birth, phone, address, cover_photo, created_at, managed_by, gender, hometown, occupation, death_date, ${HAS_LOGIN_COL}`;
   // Email là PII — chỉ chủ sở hữu hoặc admin/người tạo mới thấy
   const columns = editable ? `${cols}, email` : cols;
   const user = db.prepare(
     `SELECT ${columns} FROM users WHERE id = ?`
-  ).get(req.params.id) as any;
+  ).get(MANAGED_EMAIL_SUFFIX, req.params.id) as any;
   if (!user) { res.status(404).json({ error: 'Không tìm thấy' }); return; }
 
   const relation = db.prepare(
@@ -118,15 +126,17 @@ router.post('/:id/cover', verifyJWT, upload.single('cover'), asyncHandler(async 
 
 router.get('/', verifyJWT, (req: AuthRequest, res: Response): void => {
   const q = String(req.query.q ?? '').trim();
-  // Admin thấy thêm email, phone, created_at, managed_by để quản lý, và has_password (tài khoản có
-  // mật khẩu thật — chuỗi băm bcrypt — thì mới đặt lại mật khẩu được)
-  const adminCols = isAdmin(req.userId)
+  // Admin thấy thêm email, phone, created_at, managed_by để quản lý, has_password (tài khoản có
+  // mật khẩu thật — chuỗi băm bcrypt — thì mới đặt lại mật khẩu được) và has_login
+  const admin = isAdmin(req.userId);
+  const cols = admin
     ? `id, name, email, avatar, bio, date_of_birth, phone, address, role, created_at, managed_by, gender, hometown, occupation, death_date,
-       CASE WHEN password LIKE '$2%' THEN 1 ELSE 0 END AS has_password`
+       CASE WHEN password LIKE '$2%' THEN 1 ELSE 0 END AS has_password, ${HAS_LOGIN_COL}`
     : 'id, name, avatar, bio, date_of_birth, role, gender, hometown, occupation, death_date';
-  const sql = `SELECT ${adminCols} FROM users${q ? ' WHERE name LIKE ?' : ''} ORDER BY name`;
-  const users = q ? db.prepare(sql).all(`%${q}%`) : db.prepare(sql).all();
-  res.json(users);
+  const sql = `SELECT ${cols} FROM users${q ? ' WHERE name LIKE ?' : ''} ORDER BY name`;
+  // Thứ tự tham số theo thứ tự dấu ? trong câu lệnh: has_login (nếu có) rồi tới ô tìm kiếm
+  const args = [...(admin ? [MANAGED_EMAIL_SUFFIX] : []), ...(q ? [`%${q}%`] : [])];
+  res.json(db.prepare(sql).all(...args));
 });
 
 interface Refusal { status: number; error: string }

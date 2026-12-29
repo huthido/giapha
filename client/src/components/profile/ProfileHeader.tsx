@@ -146,7 +146,8 @@ export function ProfileHeader({
                   {profile.relation}
                 </span>
               )}
-              {profile.managed_by && (
+              {/* Chỉ khi hồ sơ CHƯA có đăng nhập riêng: đã có thì nó là tài khoản của chính chủ */}
+              {profile.managed_by && profile.has_login === 0 && (
                 <span className="flex items-center gap-1 px-2 py-0.5 bg-blue-100 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 rounded-full text-xs font-medium">
                   <Baby size={10} /> Tài khoản được quản lý
                 </span>
