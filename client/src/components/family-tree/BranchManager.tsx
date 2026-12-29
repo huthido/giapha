@@ -13,14 +13,17 @@ interface BranchManagerProps {
   onClose: () => void;
   nodes: FamilyNode[];
   branches: Branch[];
-  onChanged: (branches: Branch[]) => void;
+  // Báo từng thay đổi chứ không gửi cả danh sách mới: danh sách ở đây là bản lúc bấm nút, trong
+  // lúc chờ máy chủ nó có thể đã được tải lại, gửi cả danh sách sẽ ghi đè bản mới bằng bản cũ
+  onCreated: (branch: Branch) => void;
+  onDeleted: (id: string) => void;
   /** Lỗi tải danh sách nhánh; có thì hiện thay cho câu "Chưa có nhánh nào" */
   loadError?: string;
   loadRetrying?: boolean;
   onRetry?: () => void | Promise<unknown>;
 }
 
-export function BranchManager({ open, onClose, nodes, branches, onChanged, loadError, loadRetrying, onRetry }: BranchManagerProps) {
+export function BranchManager({ open, onClose, nodes, branches, onCreated, onDeleted, loadError, loadRetrying, onRetry }: BranchManagerProps) {
   const { user } = useAuth();
   const { showToast } = useToast();
   const [creating, setCreating] = useState(false);
@@ -36,7 +39,7 @@ export function BranchManager({ open, onClose, nodes, branches, onChanged, loadE
     setSaving(true);
     try {
       const b = await api.post<Branch>('/branches', form);
-      onChanged([...branches, b]);
+      onCreated(b);
       setCreating(false);
       setForm({ name: '', description: '', root_user_id: '' });
       showToast('Đã tạo nhánh', 'success');
@@ -48,7 +51,7 @@ export function BranchManager({ open, onClose, nodes, branches, onChanged, loadE
     if (!confirm('Xoá nhánh này?')) return;
     try {
       await api.delete(`/branches/${id}`);
-      onChanged(branches.filter(b => b.id !== id));
+      onDeleted(id);
     } catch (err) { showToast((err as Error).message, 'error'); }
   };
 

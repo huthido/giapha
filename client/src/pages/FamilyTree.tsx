@@ -9,16 +9,13 @@ import { BranchManager } from '../components/family-tree/BranchManager';
 import { RelationFinder } from '../components/family-tree/RelationFinder';
 import { InviteModal } from '../components/family-tree/InviteModal';
 import { ShareModal } from '../components/family-tree/ShareModal';
-import { api, timeoutSignal } from '../lib/api';
+import { api, isTimeoutError, LIST_LOAD_TIMEOUT_MS, timeoutSignal } from '../lib/api';
 import { filterSubtree } from '../lib/familyLayout';
 import { formatYear } from '../lib/utils';
 import { useSocket } from '../contexts/SocketContext';
 import { useToast } from '../components/ui/Toast';
 import { LoadError } from '../components/ui/LoadError';
 import type { FamilyNode, Relationship, Branch } from '../types';
-
-/** Giới hạn chờ danh sách nhánh. */
-const BRANCHES_TIMEOUT_MS = 15_000;
 
 export function FamilyTree() {
   const [nodes, setNodes] = useState<FamilyNode[]>([]);
@@ -51,29 +48,45 @@ export function FamilyTree() {
   const [branchesLoading, setBranchesLoading] = useState(false);
   const branchesLoadedRef = useRef(false);
   const branchesLoadingRef = useRef(false);
+  // Có nhánh được tạo/xoá trong lúc một lần tải danh sách còn dang dở. Máy chủ có thể đã đọc
+  // danh sách TRƯỚC thay đổi đó, nên kết quả của lần tải ấy phải bỏ và tải lại.
+  const branchesStaleRef = useRef(false);
 
   const loadBranches = useCallback(async () => {
     if (branchesLoadingRef.current) return;
     branchesLoadingRef.current = true;
     setBranchesLoading(true);
-    // Có giới hạn chờ: yêu cầu treo mà không có giới hạn thì cờ "đang tải" không bao giờ nhả,
-    // các lần thử lại sau đó đều bị bỏ qua
-    const { signal, cancel } = timeoutSignal(BRANCHES_TIMEOUT_MS);
-    try {
-      setBranches(await api.get<Branch[]>('/branches', signal));
-      branchesLoadedRef.current = true;
-      setBranchesError('');
-    } catch (err) {
-      const reason = err instanceof DOMException && err.name === 'AbortError'
-        ? 'máy chủ phản hồi quá chậm'
-        : (err as Error).message;
-      setBranchesError(`Không tải được danh sách nhánh: ${reason}`);
-    } finally {
-      cancel();
-    }
+    do {
+      branchesStaleRef.current = false;
+      // Có giới hạn chờ: yêu cầu treo mà không có giới hạn thì cờ "đang tải" không bao giờ nhả,
+      // các lần thử lại sau đó đều bị bỏ qua
+      const { signal, cancel } = timeoutSignal(LIST_LOAD_TIMEOUT_MS);
+      try {
+        const loaded = await api.get<Branch[]>('/branches', signal);
+        if (!branchesStaleRef.current) {
+          setBranches(loaded);
+          branchesLoadedRef.current = true;
+          setBranchesError('');
+        }
+      } catch (err) {
+        const reason = isTimeoutError(err) ? 'máy chủ phản hồi quá chậm' : (err as Error).message;
+        if (!branchesStaleRef.current) setBranchesError(`Không tải được danh sách nhánh: ${reason}`);
+      } finally {
+        cancel();
+      }
+    } while (branchesStaleRef.current);
     branchesLoadingRef.current = false;
     setBranchesLoading(false);
   }, []);
+
+  // Nhánh vừa tạo/xoá trong hộp quản lý. Cập nhật trên danh sách MỚI NHẤT (không phải bản hộp
+  // thoại đang cầm), rồi lo phần tải lại: đang tải dở thì đánh dấu kết quả đó đã cũ; chưa từng
+  // tải được thì tải, vì danh sách đang hiện chỉ gồm những gì vừa thêm.
+  const applyBranchChange = useCallback((update: (prev: Branch[]) => Branch[]) => {
+    setBranches(update);
+    if (branchesLoadingRef.current) branchesStaleRef.current = true;
+    else if (!branchesLoadedRef.current) void loadBranches();
+  }, [loadBranches]);
 
   const loadTree = useCallback(async () => {
     if (loadingRef.current) return;
@@ -357,12 +370,11 @@ export function FamilyTree() {
         onClose={() => setShowBranchManager(false)}
         nodes={nodes}
         branches={branches}
-        onChanged={bs => {
-          setBranches(bs);
-          if (activeBranchId && !bs.find(b => b.id === activeBranchId)) setActiveBranchId('');
-          // Danh sách chưa tải được mà vẫn tạo/xoá nhánh: `bs` chỉ gồm những gì đang hiện, nên
-          // tải lại để có danh sách đầy đủ (và xoá báo lỗi nếu lần này tải được)
-          if (!branchesLoadedRef.current) void loadBranches();
+        // Một lần tải lại có thể đã đưa nhánh này về trước khi phản hồi tạo nhánh tới: không thêm trùng
+        onCreated={b => applyBranchChange(prev => (prev.some(x => x.id === b.id) ? prev : [...prev, b]))}
+        onDeleted={id => {
+          applyBranchChange(prev => prev.filter(b => b.id !== id));
+          if (activeBranchId === id) setActiveBranchId('');
         }}
         loadError={branchesError}
         loadRetrying={branchesLoading}

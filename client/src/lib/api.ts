@@ -99,6 +99,17 @@ export function timeoutSignal(ms: number): { signal: AbortSignal; cancel: () => 
   return { signal: controller.signal, cancel: () => clearTimeout(timer) };
 }
 
+/** Yêu cầu bị huỷ vì quá giới hạn chờ của `timeoutSignal`. */
+export function isTimeoutError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'AbortError';
+}
+
+/**
+ * Giới hạn chờ cho các danh sách có nút "Thử lại" tự khoá trong lúc chạy: không có giới hạn thì
+ * một yêu cầu treo giữ nút khoá mãi, người dùng chỉ còn cách tải lại trang.
+ */
+export const LIST_LOAD_TIMEOUT_MS = 15_000;
+
 /** Giới hạn chờ /auth/me lúc đang xác định ai đăng nhập. */
 export const SESSION_LOAD_TIMEOUT_MS = 15_000;
 

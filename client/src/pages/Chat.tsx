@@ -6,7 +6,7 @@ import { ConversationList } from '../components/chat/ConversationList';
 import { ChatWindow } from '../components/chat/ChatWindow';
 import { Modal } from '../components/ui/Modal';
 import { Avatar } from '../components/ui/Avatar';
-import { api } from '../lib/api';
+import { api, isTimeoutError, LIST_LOAD_TIMEOUT_MS, timeoutSignal } from '../lib/api';
 import type { Conversation, Message, User } from '../types';
 import { useSocket } from '../contexts/SocketContext';
 import { useAuth } from '../contexts/AuthContext';
@@ -26,24 +26,31 @@ export function Chat() {
   const { user } = useAuth();
   const { showToast } = useToast();
   const myId = user?.id;
-  const retry = () => { setRetrying(true); setReloadKey(k => k + 1); };
+  const retry = () => { setConvRetrying(true); setUsersRetrying(true); setReloadKey(k => k + 1); };
   const [convError, setConvError] = useState('');
   const [usersError, setUsersError] = useState('');
-  const [retrying, setRetrying] = useState(false);
+  // Mỗi danh sách một cờ: yêu cầu này còn chờ không được khoá nút "Thử lại" của danh sách kia
+  const [convRetrying, setConvRetrying] = useState(false);
+  const [usersRetrying, setUsersRetrying] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
-    const conversationsDone = api.get<Conversation[]>('/conversations')
+    // Có giới hạn chờ: yêu cầu treo phải thành lỗi, nếu không nút "Thử lại" bị khoá mãi.
+    // Không gỡ hẹn giờ khi effect bị huỷ, để yêu cầu của lần tải cũ cũng tự dừng sau giới hạn.
+    const reasonOf = (err: unknown) => (isTimeoutError(err) ? 'máy chủ phản hồi quá chậm' : (err as Error).message);
+    const convTimeout = timeoutSignal(LIST_LOAD_TIMEOUT_MS);
+    api.get<Conversation[]>('/conversations', convTimeout.signal)
       .then(cs => { if (!cancelled) { setConversations(cs); setConvError(''); } })
       // Nằm lại trong cột hội thoại thay cho câu "Chưa có cuộc trò chuyện"
-      .catch((err: unknown) => { if (!cancelled) setConvError(`Không tải được tin nhắn: ${(err as Error).message}`); });
-    const usersDone = api.get<User[]>('/users')
+      .catch((err: unknown) => { if (!cancelled) setConvError(`Không tải được tin nhắn: ${reasonOf(err)}`); })
+      .finally(() => { convTimeout.cancel(); if (!cancelled) setConvRetrying(false); });
+    const usersTimeout = timeoutSignal(LIST_LOAD_TIMEOUT_MS);
+    api.get<User[]>('/users', usersTimeout.signal)
       .then(us => { if (!cancelled) { setUsers(us.filter(u => u.id !== myId)); setUsersError(''); } })
       // Danh sách này chỉ dùng cho hộp "Tin nhắn mới": lỗi hiện ngay trong hộp đó, không gộp vào lỗi tin nhắn
-      .catch((err: unknown) => { if (!cancelled) setUsersError(`Không tải được danh sách thành viên: ${(err as Error).message}`); });
-    // Cả hai đã xong (mỗi cái tự xử lý lỗi ở trên) thì nút "Thử lại" hết trạng thái đang chạy
-    void Promise.all([conversationsDone, usersDone]).then(() => { if (!cancelled) setRetrying(false); });
+      .catch((err: unknown) => { if (!cancelled) setUsersError(`Không tải được danh sách thành viên: ${reasonOf(err)}`); })
+      .finally(() => { usersTimeout.cancel(); if (!cancelled) setUsersRetrying(false); });
     return () => { cancelled = true; };
   }, [myId, reloadKey]);
 
@@ -117,7 +124,7 @@ export function Chat() {
             // Giữ lỗi trên màn hình cho tới khi tải lại xong: xoá trước thì trong lúc chờ lại hiện
             // "Chưa có cuộc trò chuyện"
             onRetry={retry}
-            retrying={retrying}
+            retrying={convRetrying}
           />
         </div>
         <div className={`flex-1 min-w-0 bg-gray-50 dark:bg-gray-950 ${activeConv ? 'block' : 'hidden md:block'}`}>
@@ -155,7 +162,7 @@ export function Chat() {
               placeholder="Tên nhóm..." className={inputClass} />
           )}
           <div className="max-h-52 overflow-y-auto border border-gray-200 dark:border-gray-700 rounded-xl divide-y divide-gray-50 dark:divide-gray-800">
-            {usersError && <LoadError compact message={usersError} onRetry={retry} retrying={retrying} />}
+            {usersError && <LoadError compact message={usersError} onRetry={retry} retrying={usersRetrying} />}
             {users.map(u => (
               <div key={u.id} onClick={() => setSelectedUsers(prev => {
                 if (prev.includes(u.id)) return prev.filter(id => id !== u.id);
