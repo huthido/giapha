@@ -46,6 +46,9 @@ export function Join() {
     () => token ? null : { message: 'Link mời không hợp lệ', retryable: false },
   );
   const [previewLoading, setPreviewLoading] = useState(() => !!token);
+  // Lúc MỞ trang trình duyệt có token hay không. Giữ qua các lần "Thử lại": token hết hạn bị
+  // /auth/me xoá khỏi localStorage ngay sau đó, nhưng người này vẫn là người từng đăng nhập.
+  const [hadTokenAtOpen] = useState(() => !!localStorage.getItem('giapha_token'));
   const [previewAttempt, setPreviewAttempt] = useState(0);
 
   // Lời nhắc do trang đăng nhập gửi sang khi đăng nhập Google/Facebook bị từ chối vì email đã có
@@ -64,7 +67,7 @@ export function Join() {
     let stale = false;
     // Đọc NGAY lúc này: nếu token đã hết hạn thì /auth/me (chạy song song) sẽ xoá nó khỏi
     // localStorage, và tới lúc preview trả lời ta không còn biết người này từng đăng nhập.
-    const hadToken = !!localStorage.getItem('giapha_token');
+    const hadToken = hadTokenAtOpen || !!localStorage.getItem('giapha_token');
     // Đã nhận được token gia đình và đang rời trang: giữ vòng quay, không vẽ gì khác trong lúc chờ
     let redirecting = false;
     // Có giới hạn chờ: máy chủ treo thì thành lỗi thử lại được, không quay mãi
