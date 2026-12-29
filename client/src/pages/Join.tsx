@@ -4,6 +4,7 @@ import type { OAuthNoticeState } from '../lib/oauthErrors';
 import { GitBranch, Eye, EyeOff, UserCheck, AlertCircle } from 'lucide-react';
 import { api, ApiError, SESSION_LOAD_TIMEOUT_MS, timeoutSignal } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
+import type { FamilySession } from '../contexts/AuthContext';
 import type { User } from '../types';
 import { useToast } from '../components/ui/Toast';
 import { savePendingInvite, clearPendingInvite } from '../lib/pendingInvite';
@@ -19,6 +20,8 @@ interface InvitePreview {
   inviter_name: string;
   inviter_avatar: string | null;
   inviter_id: string;
+  /** Gia đình mà lời mời đưa người nhận vào. */
+  family_name: string;
   relation_type: string | null;
   invitee_name: string | null;
   invitee_dob: string | null;
@@ -33,7 +36,7 @@ export function Join() {
   const [params] = useSearchParams();
   const token = params.get('token') ?? '';
   const navigate = useNavigate();
-  const { user, login } = useAuth();
+  const { user, login, adoptFamilySession } = useAuth();
   const { showToast } = useToast();
 
   const [preview, setPreview] = useState<InvitePreview | null>(null);
@@ -97,28 +100,55 @@ export function Join() {
   const oauthLink = (provider: 'google' | 'facebook') => `${SERVER}/api/auth/${provider}`;
   const rememberInviteForOAuth = () => savePendingInvite(token);
 
-  const acceptInvite = async (authToken: string, userObj: User) => {
+  /**
+   * Nhận lời mời = vào gia đình của người mời. Gia đình đang mở nằm trong token, nên server trả
+   * token MỚI của gia đình đó; không dùng nó thì phiên vẫn mở gia đình cũ (hoặc không gia đình nào).
+   * Trả về null khi chưa nhận được: người dùng ở lại trang này (lúc đó đã đăng nhập nên thấy nút
+   * "Chấp nhận lời mời" để thử lại); lời mời bị server từ chối dứt khoát thì tải lại lời mời để
+   * trang nói đúng lý do thay vì để họ bấm mãi.
+   */
+  const joinFamily = async (): Promise<FamilySession | null> => {
     clearPendingInvite();
-    login(authToken, userObj);
+    const timeout = timeoutSignal(SESSION_LOAD_TIMEOUT_MS);
     try {
-      await api.post(`/invites/accept/${token}`);
-      showToast(`Đã kết nối với ${preview?.inviter_name}!`, 'success');
+      return await api.post<FamilySession>(`/invites/accept/${token}`, undefined, timeout.signal);
     } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Đã xảy ra lỗi', 'error');
+      console.error('[join] Chưa nhận được lời mời', err);
+      const timedOut = err instanceof DOMException && err.name === 'AbortError';
+      const reason = timedOut ? 'Máy chủ phản hồi quá chậm' : err instanceof Error && err.message ? err.message : 'Đã xảy ra lỗi';
+      showToast(`Chưa nhận được lời mời: ${reason}`, 'error');
+      if (err instanceof ApiError && (err.status === 404 || err.status === 410)) retryPreview();
+      return null;
+    } finally {
+      timeout.cancel();
     }
+  };
+
+  /** Vừa đăng ký / đăng nhập ở trang này: chưa có dữ liệu của gia đình nào trong bộ nhớ, vào thẳng. */
+  const acceptInvite = async (authToken: string, userObj: User) => {
+    login(authToken, userObj);
+    const joined = await joinFamily();
+    if (!joined) return;
+    login(joined.token, {
+      ...userObj,
+      role: joined.role,
+      family_id: joined.family_id,
+      family_name: joined.family_name,
+      families: joined.families,
+      is_server_admin: joined.is_server_admin,
+    });
+    showToast(joined.family_name ? `Bạn đã vào ${joined.family_name}` : `Đã kết nối với ${preview?.inviter_name}!`, 'success');
     navigate('/', { replace: true });
   };
 
   const handleAcceptAsLoggedIn = async () => {
     if (!user) return;
-    clearPendingInvite();
     setAccepting(true);
     try {
-      await api.post(`/invites/accept/${token}`);
-      showToast(`Đã kết nối với ${preview?.inviter_name}!`, 'success');
-      navigate('/', { replace: true });
-    } catch (err: unknown) {
-      showToast(err instanceof Error ? err.message : 'Đã xảy ra lỗi', 'error');
+      const joined = await joinFamily();
+      // Người đang đăng nhập có thể đang mở một gia đình khác trong tab này: tải lại cả trang với
+      // token mới để không sót dữ liệu của gia đình cũ trong bộ nhớ (như khi đổi gia đình).
+      if (joined) adoptFamilySession(joined);
     } finally {
       setAccepting(false);
     }
@@ -211,8 +241,9 @@ export function Join() {
           <div className="flex items-center gap-4">
             <Avatar src={preview!.inviter_avatar} name={preview!.inviter_name} size="lg" />
             <div className="min-w-0">
-              <p className="text-xs text-gray-500 dark:text-gray-400 mb-0.5">Lời mời từ</p>
-              <p className="font-bold text-gray-800 dark:text-gray-100 truncate">{preview!.inviter_name}</p>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mb-0.5">Lời mời vào</p>
+              <p className="font-bold text-gray-800 dark:text-gray-100 truncate">{preview!.family_name}</p>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate">từ {preview!.inviter_name}</p>
               {preview!.relation_type && (
                 <p className="text-xs text-amber-700 dark:text-amber-400 mt-0.5">
                   Bạn là <strong>{preview!.relation_type}</strong> của họ
@@ -247,7 +278,7 @@ export function Join() {
             <div className="text-center space-y-4">
               <p className="text-sm text-gray-600 dark:text-gray-300">
                 Bạn đang đăng nhập với tài khoản <strong>{user.name}</strong>.
-                Nhấn bên dưới để chấp nhận lời mời và kết nối với {preview!.inviter_name}.
+                Nhấn bên dưới để vào <strong>{preview!.family_name}</strong> và kết nối với {preview!.inviter_name}.
               </p>
               <button onClick={handleAcceptAsLoggedIn} disabled={accepting}
                 className="w-full flex items-center justify-center gap-2 py-3 bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-white font-semibold rounded-xl transition-colors">
@@ -265,8 +296,8 @@ export function Join() {
                 <div className="w-12 h-12 bg-amber-500 rounded-2xl flex items-center justify-center mx-auto mb-3">
                   <GitBranch size={24} className="text-white" />
                 </div>
-                <h1 className="text-xl font-bold text-gray-800 dark:text-gray-100">Tham gia gia đình</h1>
-                <p className="text-gray-500 dark:text-gray-400 text-sm mt-1">Đăng ký hoặc đăng nhập để kết nối</p>
+                <h1 className="text-xl font-bold text-gray-800 dark:text-gray-100 break-words">Tham gia {preview!.family_name}</h1>
+                <p className="text-gray-500 dark:text-gray-400 text-sm mt-1">Đăng ký hoặc đăng nhập để vào gia đình này</p>
               </div>
 
               {oauthNotice && (
