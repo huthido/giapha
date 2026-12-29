@@ -62,7 +62,9 @@ export function Albums() {
     if (!newTitle.trim()) return;
     try {
       const album = await api.post<Album>('/albums', { title: newTitle, description: newDesc, type: newType });
-      setAlbums(prev => [album, ...prev]);
+      // Danh sách chưa tải được: tải lại cả danh sách (đã gồm album mới) thay vì chèn riêng nó
+      if (albumsError) retryAlbums();
+      else setAlbums(prev => [album, ...prev]);
       setShowCreate(false);
       setNewTitle(''); setNewDesc('');
     } catch (err) { showToast((err as Error).message, 'error'); }

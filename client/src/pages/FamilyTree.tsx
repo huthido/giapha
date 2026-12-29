@@ -65,6 +65,17 @@ export function FamilyTree() {
     return ok;
   }, [showToast]);
 
+  /** Lần tải đầu và nút "Thử lại": cây và danh sách nhánh đi cùng nhau. */
+  const loadTreeAndBranches = useCallback(() => {
+    const treeLoaded = loadTree();
+    api.get<Branch[]>('/branches').then(setBranches)
+      .catch(async (err: unknown) => {
+        // Cây và nhánh thường hỏng cùng lúc (mất mạng): cây đã báo rồi thì không báo thêm.
+        // "Thử lại" của cây gọi lại hàm này nên nhánh cũng được tải lại.
+        if (await treeLoaded) showToast(`Không tải được danh sách nhánh: ${(err as Error).message}`, 'error');
+      });
+  }, [loadTree, showToast]);
+
   const loadPendingCount = useCallback(async () => {
     try {
       const { received } = await api.get<{ received: unknown[] }>('/family/requests');
@@ -74,14 +85,9 @@ export function FamilyTree() {
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    const treeLoaded = loadTree();
+    loadTreeAndBranches();
     loadPendingCount();
-    api.get<Branch[]>('/branches').then(setBranches)
-      .catch(async (err: unknown) => {
-        // Cây và nhánh thường hỏng cùng lúc (mất mạng): cây đã báo rồi thì không báo thêm
-        if (await treeLoaded) showToast(`Không tải được danh sách nhánh: ${(err as Error).message}`, 'error');
-      });
-  }, [loadTree, loadPendingCount, showToast]);
+  }, [loadTreeAndBranches, loadPendingCount]);
 
   useEffect(() => {
     if (!socket) return;
@@ -274,7 +280,7 @@ export function FamilyTree() {
             </div>
           ) : treeError && nodes.length === 0 ? (
             <div className="flex items-center justify-center h-full">
-              <LoadError message={treeError} onRetry={() => { setTreeError(''); setLoading(true); loadTree(); }} />
+              <LoadError message={treeError} onRetry={() => { setTreeError(''); setLoading(true); loadTreeAndBranches(); }} />
             </div>
           ) : visibleNodes.length === 0 && nodes.length === 0 ? (
             <div className="flex items-center justify-center h-full">

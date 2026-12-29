@@ -58,7 +58,9 @@ export function Feed() {
         )}
 
         <div className="mb-4">
-          <CreatePost onPost={p => setPosts(prev => [p, ...prev])} />
+          {/* Đang hiện lỗi tải mà đăng được bài: tải lại cả bảng tin. Chỉ chèn bài mới thì nó bị
+              khung lỗi che, còn xoá lỗi thì bảng tin chỉ có đúng một bài trông như đầy đủ. */}
+          <CreatePost onPost={p => { if (loadError) retry(); else setPosts(prev => [p, ...prev]); }} />
         </div>
 
         {loading ? (

@@ -119,7 +119,10 @@ export function Events() {
       const ev = await api.post<FamilyEvent>('/events', payload);
       setShowCreate(false);
       setForm({ title: '', date: '', end_date: '', description: '', type: 'family', user_id: '' });
-      if (tab === 'upcoming' && ev.date >= new Date().toISOString().slice(0, 10)) {
+      if (loadError) {
+        // Danh sách chưa tải được: tải lại cả danh sách (đã gồm sự kiện mới) thay vì chèn riêng nó
+        setReloadKey(k => k + 1);
+      } else if (tab === 'upcoming' && ev.date >= new Date().toISOString().slice(0, 10)) {
         setEvents(prev => [...prev, ev].sort((a, b) => a.date.localeCompare(b.date)));
       } else if (tab === 'all') {
         setEvents(prev => [...prev, ev].sort((a, b) => a.date.localeCompare(b.date)));

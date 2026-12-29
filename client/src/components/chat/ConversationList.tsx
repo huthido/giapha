@@ -47,10 +47,11 @@ export function ConversationList({ conversations, activeId, onSelect, onNew, loa
       </div>
 
       <div className="flex-1 overflow-y-auto">
-        {loadError ? (
-          <LoadError compact message={loadError} onRetry={onRetry} />
-        ) : filtered.length === 0 ? (
-          <div className="text-center py-8 text-gray-400 dark:text-gray-500 text-sm">Chưa có cuộc trò chuyện</div>
+        {/* Lỗi nằm phía trên, không thay cho danh sách: hội thoại đến sau đó (tạo mới, tin nhắn
+            qua socket) vẫn phải hiện. Câu "Chưa có cuộc trò chuyện" thì chỉ hiện khi không có lỗi. */}
+        {loadError && <LoadError compact message={loadError} onRetry={onRetry} />}
+        {filtered.length === 0 ? (
+          !loadError && <div className="text-center py-8 text-gray-400 dark:text-gray-500 text-sm">Chưa có cuộc trò chuyện</div>
         ) : (
           filtered.map(conv => {
             const other = conv.type === 'direct' ? conv.members.find(m => m.id !== user?.id) : null;

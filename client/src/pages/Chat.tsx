@@ -11,6 +11,7 @@ import type { Conversation, Message, User } from '../types';
 import { useSocket } from '../contexts/SocketContext';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../components/ui/Toast';
+import { LoadError } from '../components/ui/LoadError';
 
 export function Chat() {
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -26,6 +27,7 @@ export function Chat() {
   const { showToast } = useToast();
   const myId = user?.id;
   const [convError, setConvError] = useState('');
+  const [usersError, setUsersError] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
@@ -35,11 +37,11 @@ export function Chat() {
       // Nằm lại trong cột hội thoại thay cho câu "Chưa có cuộc trò chuyện"
       .catch((err: unknown) => { if (!cancelled) setConvError(`Không tải được tin nhắn: ${(err as Error).message}`); });
     api.get<User[]>('/users')
-      .then(us => { if (!cancelled) setUsers(us.filter(u => u.id !== myId)); })
-      // Danh sách này chỉ dùng cho hộp "Tin nhắn mới": báo đúng tên nó, không gộp vào lỗi tin nhắn
-      .catch((err: unknown) => { if (!cancelled) showToast(`Không tải được danh sách thành viên: ${(err as Error).message}`, 'error'); });
+      .then(us => { if (!cancelled) { setUsers(us.filter(u => u.id !== myId)); setUsersError(''); } })
+      // Danh sách này chỉ dùng cho hộp "Tin nhắn mới": lỗi hiện ngay trong hộp đó, không gộp vào lỗi tin nhắn
+      .catch((err: unknown) => { if (!cancelled) setUsersError(`Không tải được danh sách thành viên: ${(err as Error).message}`); });
     return () => { cancelled = true; };
-  }, [myId, reloadKey, showToast]);
+  }, [myId, reloadKey]);
 
   useEffect(() => {
     const convId = searchParams.get('conv');
@@ -88,6 +90,7 @@ export function Chat() {
       }
       const full = await api.get<Conversation[]>('/conversations');
       setConversations(full);
+      setConvError('');
       const newConv = full.find(c => c.id === conv.id);
       if (newConv) setActiveConv(newConv);
       setShowNewChat(false);
@@ -147,6 +150,7 @@ export function Chat() {
               placeholder="Tên nhóm..." className={inputClass} />
           )}
           <div className="max-h-52 overflow-y-auto border border-gray-200 dark:border-gray-700 rounded-xl divide-y divide-gray-50 dark:divide-gray-800">
+            {usersError && <LoadError compact message={usersError} onRetry={() => setReloadKey(k => k + 1)} />}
             {users.map(u => (
               <div key={u.id} onClick={() => setSelectedUsers(prev => {
                 if (prev.includes(u.id)) return prev.filter(id => id !== u.id);
