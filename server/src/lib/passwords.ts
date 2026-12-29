@@ -38,12 +38,15 @@ export const RECENT_LOGIN_WINDOW_S = 10 * 60;
  * khác, cấp quyền admin, xoá tài khoản). Trả về true nếu được đi tiếp; nếu không thì ĐÃ gửi phản
  * hồi lỗi, nơi gọi chỉ việc return.
  *
- * Mục đích: người chỉ cầm được phiên admin (máy bỏ quên, token lộ) không làm được các thao tác này.
- *  - Tài khoản có mật khẩu: phải gửi đúng mật khẩu của chính mình (`supplied`).
+ *  - Tài khoản có mật khẩu: phải gửi đúng mật khẩu của chính mình (`supplied`). Người chỉ cầm
+ *    được phiên admin (máy bỏ quên, token lộ) không làm được các thao tác này.
  *  - Tài khoản chỉ đăng nhập bằng Google/Facebook không có mật khẩu để hỏi: phiên phải vừa được
  *    cấp trong RECENT_LOGIN_WINDOW_S. Với loại tài khoản này token chỉ được cấp khi đăng nhập qua
- *    nhà cung cấp, nên token mới nghĩa là người dùng vừa chứng minh được mình với Google/Facebook;
- *    phiên bị lấy cắp từ trước thì không tự làm mới được.
+ *    nhà cung cấp, nên một token bị lộ từ trước không tự làm mới được.
+ *    GIỚI HẠN ĐÃ BIẾT: cách này KHÔNG chặn được người ngồi vào máy bỏ quên khi trình duyệt còn
+ *    đăng nhập Google/Facebook — họ đăng nhập lại ứng dụng là có token mới mà nhà cung cấp không
+ *    hỏi lại mật khẩu. Muốn chặn phải có luồng xác thực lại riêng (Google `max_age` + kiểm
+ *    `auth_time`, Facebook `auth_type=reauthenticate`), hiện chưa làm.
  */
 export async function confirmOwnIdentity(req: AuthRequest, res: Response, supplied: unknown): Promise<boolean> {
   const row = db.prepare('SELECT password FROM users WHERE id = ?').get(req.userId) as { password: string } | undefined;

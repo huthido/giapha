@@ -129,25 +129,40 @@ router.get('/', verifyJWT, (req: AuthRequest, res: Response): void => {
   res.json(users);
 });
 
+interface Refusal { status: number; error: string }
+
+const adminCount = (): number =>
+  (db.prepare("SELECT COUNT(*) as n FROM users WHERE role = 'admin'").get() as { n: number }).n;
+
+/** Lý do `actorId` không được xoá tài khoản `targetId` vào lúc này, hoặc null nếu được. */
+function deletionRefusal(actorId: string, targetId: string): Refusal | null {
+  if (targetId === actorId) return { status: 400, error: 'Không thể xóa tài khoản của chính mình' };
+  if (!isAdmin(actorId)) return { status: 403, error: 'Chỉ quản trị viên mới có quyền này' };
+  const target = db.prepare('SELECT role FROM users WHERE id = ?').get(targetId) as { role: string } | undefined;
+  if (!target) return { status: 404, error: 'Không tìm thấy' };
+  if (target.role === 'admin' && adminCount() <= 1) return { status: 400, error: 'Không thể xóa admin cuối cùng' };
+  return null;
+}
+
 // Xoá tài khoản không hoàn tác được, nên quản trị viên phải xác nhận lại danh tính (mật khẩu của
 // chính mình gửi trong `admin_password`, xem confirmOwnIdentity) như khi đặt lại mật khẩu hay cấp quyền.
 router.delete('/:id', verifyJWT, requireAdmin, passwordLimiter, asyncHandler(async (req: AuthRequest, res: Response): Promise<void> => {
-  if (req.params.id === req.userId) {
-    res.status(400).json({ error: 'Không thể xóa tài khoản của chính mình' }); return;
-  }
-  const target = db.prepare('SELECT id, role FROM users WHERE id = ?').get(req.params.id) as { id: string; role: string } | undefined;
-  if (!target) { res.status(404).json({ error: 'Không tìm thấy' }); return; }
-  if (target.role === 'admin') {
-    const adminCount = (db.prepare("SELECT COUNT(*) as n FROM users WHERE role='admin'").get() as { n: number }).n;
-    if (adminCount <= 1) { res.status(400).json({ error: 'Không thể xóa admin cuối cùng' }); return; }
-  }
+  const targetId = String(req.params.id);
+  const adminId = req.userId!;
+  // Kiểm tra trước để khỏi hỏi mật khẩu cho một yêu cầu chắc chắn bị từ chối
+  const early = deletionRefusal(adminId, targetId);
+  if (early) { res.status(early.status).json({ error: early.error }); return; }
   if (!(await confirmOwnIdentity(req, res, req.body?.admin_password))) return;
+
   // Nhiều bảng có `created_by ... ON DELETE CASCADE`: xoá thẳng một người sẽ xoá luôn
   // hội thoại (kèm tin nhắn của MỌI người trong đó), sự kiện gia đình và nhánh do họ tạo.
   // Chuyển quyền sở hữu các thứ dùng chung đó trước khi xoá.
-  const targetId = String(req.params.id);
-  const adminId = req.userId!;
-  db.transaction(() => {
+  const refused = db.transaction((): Refusal | null => {
+    // Kiểm tra LẠI trong transaction: lúc chờ so mật khẩu ở trên, yêu cầu khác có thể đã xoá hoặc
+    // hạ quyền người thao tác, xoá mất tài khoản đích, hoặc biến đích thành admin cuối cùng (hai
+    // quản trị viên xoá nhau cùng lúc sẽ làm hệ thống không còn admin nào).
+    const late = deletionRefusal(adminId, targetId);
+    if (late) return late;
     const ownedConvs = db.prepare('SELECT id FROM conversations WHERE created_by = ?')
       .all(targetId) as { id: string }[];
     for (const conv of ownedConvs) {
@@ -166,8 +181,13 @@ router.delete('/:id', verifyJWT, requireAdmin, passwordLimiter, asyncHandler(asy
     ).run(adminId, targetId, targetId);
     // Hồ sơ người thân do họ tạo → admin tiếp quản để vẫn sửa được
     db.prepare('UPDATE users SET managed_by = ? WHERE managed_by = ?').run(adminId, targetId);
-    db.prepare('DELETE FROM users WHERE id = ?').run(targetId);
+    const deleted = db.prepare('DELETE FROM users WHERE id = ?').run(targetId).changes;
+    // Vừa đọc thấy tài khoản ở trên trong cùng transaction nên phải xoá được đúng 1 hàng; ném lỗi
+    // để huỷ cả các bước chuyển quyền sở hữu phía trên thay vì báo "đã xoá" sai.
+    if (deleted !== 1) throw new Error(`Xoá tài khoản ${targetId} tác động ${deleted} hàng, chờ đợi 1`);
+    return null;
   })();
+  if (refused) { res.status(refused.status).json({ error: refused.error }); return; }
   console.log(`[auth] Quản trị viên ${adminId} đã xoá tài khoản ${targetId}`);
   res.json({ ok: true });
 }));
@@ -197,18 +217,20 @@ router.put('/:id/role', verifyJWT, requireAdmin, limitWhenGrantingAdmin, asyncHa
   const target = db.prepare('SELECT id, role FROM users WHERE id = ?').get(req.params.id) as { id: string; role: string } | undefined;
   if (!target) { res.status(404).json({ error: 'Không tìm thấy người dùng' }); return; }
 
-  if (target.role === 'admin' && role === 'member') {
-    const adminCount = (db.prepare("SELECT COUNT(*) as n FROM users WHERE role = 'admin'").get() as { n: number }).n;
-    if (adminCount <= 1) {
-      res.status(400).json({ error: 'Phải có ít nhất một quản trị viên' }); return;
-    }
+  if (target.role === 'admin' && role === 'member' && adminCount() <= 1) {
+    res.status(400).json({ error: 'Phải có ít nhất một quản trị viên' }); return;
   }
 
   if (role === 'admin' && target.role !== 'admin') {
     if (!(await confirmOwnIdentity(req, res, admin_password))) return;
+    // Lúc chờ so mật khẩu, người thao tác có thể đã bị hạ quyền hoặc bị xoá
+    if (!isAdmin(req.userId)) {
+      res.status(403).json({ error: 'Chỉ quản trị viên mới có quyền này' }); return;
+    }
   }
 
-  db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, req.params.id);
+  const updated = db.prepare('UPDATE users SET role = ? WHERE id = ?').run(role, req.params.id).changes;
+  if (updated === 0) { res.status(404).json({ error: 'Không tìm thấy người dùng' }); return; } // vừa bị xoá
   if (role !== target.role) console.log(`[auth] Quản trị viên ${req.userId} đổi vai trò của tài khoản ${target.id}: ${target.role} → ${role}`);
   res.json({ id: req.params.id, role });
 }));

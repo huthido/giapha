@@ -4,7 +4,7 @@ import { v4 as uuidv4 } from 'uuid';
 import rateLimit from 'express-rate-limit';
 import type { Server } from 'socket.io';
 import db from '../db/database';
-import { signJWT, verifyJWT, requireAdmin, AuthRequest } from '../middleware/auth';
+import { signJWT, verifyJWT, requireAdmin, isAdmin, AuthRequest } from '../middleware/auth';
 import { asyncHandler } from '../lib/safe';
 import { isManagedEmail } from '../lib/relations';
 import { hasPasswordLogin, passwordLimiter, confirmOwnIdentity } from '../lib/passwords';
@@ -203,6 +203,11 @@ router.post('/reset-password', verifyJWT, requireAdmin, passwordLimiter, asyncHa
     return;
   }
   const hashed = await bcrypt.hash(new_password as string, 10);
+  // Lúc chờ so và băm mật khẩu, người thao tác có thể đã bị hạ quyền hoặc bị xoá
+  if (!isAdmin(req.userId)) {
+    res.status(403).json({ error: 'Chỉ quản trị viên mới có quyền này' });
+    return;
+  }
   const result = db.prepare(
     `UPDATE users SET password = ?, token_version = token_version + 1, password_set_by_other = 1 WHERE id = ?`
   ).run(hashed, target.id);
