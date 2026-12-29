@@ -104,12 +104,16 @@ addIfMissing('occupation', 'TEXT');
 // này); password_set_by_other = 1 khi mật khẩu do người tạo hồ sơ đặt hộ, về 0 khi chủ tự đổi.
 addIfMissing('token_version', 'INTEGER NOT NULL DEFAULT 0');
 if (!existingCols.includes('password_set_by_other')) {
-  db.exec('ALTER TABLE users ADD COLUMN password_set_by_other INTEGER NOT NULL DEFAULT 0');
   // Chạy một lần lúc thêm cột: trước đây chưa có chức năng đổi mật khẩu, nên mọi hồ sơ do người
   // khác tạo mà đã có mật khẩu thật (chuỗi băm bcrypt) đều đang dùng mật khẩu người tạo đặt.
-  const flagged = db.prepare(
-    `UPDATE users SET password_set_by_other = 1 WHERE managed_by IS NOT NULL AND password LIKE '$2%'`
-  ).run().changes;
+  // Thêm cột và đánh dấu trong CÙNG một transaction: nếu bước đánh dấu hỏng thì cột cũng chưa
+  // được thêm, lần khởi động sau làm lại cả hai (không thì các tài khoản đó không bao giờ được nhắc).
+  const flagged = db.transaction(() => {
+    db.exec('ALTER TABLE users ADD COLUMN password_set_by_other INTEGER NOT NULL DEFAULT 0');
+    return db.prepare(
+      `UPDATE users SET password_set_by_other = 1 WHERE managed_by IS NOT NULL AND password LIKE '$2%'`
+    ).run().changes;
+  })();
   if (flagged > 0) console.log(`[db] ${flagged} tài khoản đang dùng mật khẩu do người tạo hồ sơ đặt: sẽ được nhắc đổi`);
 }
 addIfMissing('death_date', 'TEXT');

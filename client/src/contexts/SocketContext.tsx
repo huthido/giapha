@@ -27,26 +27,60 @@ export function SocketProvider({ children }: { children: ReactNode }) {
     s.on('user-online', (id: string) => setOnlineUsers(prev => new Set([...prev, id])));
     s.on('user-offline', (id: string) => setOnlineUsers(prev => { const n = new Set(prev); n.delete(id); return n; }));
 
-    // Server chủ động ngắt (mật khẩu vừa được đổi ở nơi khác): socket.io KHÔNG tự nối lại trong
-    // trường hợp này. Hỏi lại server xem phiên còn hiệu lực không — hết thì api.ts đưa về trang
-    // đăng nhập, còn thì nối lại; nếu không, trang trông bình thường nhưng không nhận tin nhắn,
-    // thông báo hay cuộc gọi nào nữa.
-    // Chờ một nhịp rồi mới hỏi: nếu chính trình duyệt này vừa đổi mật khẩu ở tab khác thì token
-    // mới về tới nơi trước (effect này chạy lại với socket mới), khỏi hỏi bằng token đã bị thu hồi.
+    // Có hai trường hợp socket.io KHÔNG tự nối lại (s.active === false):
+    //  - server chủ động ngắt ('io server disconnect'): mật khẩu vừa được đổi ở nơi khác;
+    //  - server từ chối ngay lúc bắt tay (connect_error từ middleware): máy này đang ngủ hoặc mất
+    //    mạng lúc mật khẩu bị đổi nên không nhận được lệnh ngắt, tới khi nối lại thì token đã bị thu hồi.
+    // Khi đó hỏi lại server xem phiên còn hiệu lực không — hết thì api.ts đưa về trang đăng nhập,
+    // còn thì nối lại; nếu không, trang trông bình thường nhưng không nhận tin nhắn, thông báo
+    // hay cuộc gọi nào nữa. Hỏi không được (mất mạng, 502) thì thử lại thưa dần, tối đa 30 giây một lần.
+    // Lần đầu chờ một nhịp rồi mới hỏi: nếu chính trình duyệt này vừa đổi mật khẩu ở tab khác thì
+    // token mới về tới nơi trước (effect này chạy lại với socket mới), khỏi hỏi bằng token đã bị thu hồi.
     let disposed = false;
     let recheckTimer: ReturnType<typeof setTimeout> | undefined;
-    s.on('disconnect', (reason) => {
-      if (reason !== 'io server disconnect') return;
-      clearTimeout(recheckTimer);
-      recheckTimer = setTimeout(() => {
-        if (disposed) return;
-        api.get('/auth/me')
-          .then(() => { if (!disposed) s.connect(); })
-          .catch(err => console.error('[socket] Server đã ngắt kết nối và không kiểm lại được phiên đăng nhập', err));
-      }, 1500);
-    });
+    let attempts = 0;
 
-    return () => { disposed = true; clearTimeout(recheckTimer); s.disconnect(); setSocket(null); };
+    const recheckSession = () => {
+      if (disposed || s.connected) return;
+      api.get('/auth/me')
+        .then(() => { if (!disposed && !s.connected) s.connect(); })
+        .catch(err => {
+          // Phiên hết hiệu lực thì api.ts đã đăng xuất và cleanup bên dưới huỷ lần thử kế tiếp
+          console.error('[socket] Mất kết nối realtime và chưa kiểm lại được phiên đăng nhập, sẽ thử lại', err);
+          scheduleRecheck();
+        });
+    };
+    const scheduleRecheck = () => {
+      if (disposed) return;
+      clearTimeout(recheckTimer);
+      recheckTimer = setTimeout(recheckSession, Math.min(1500 * 2 ** attempts, 30_000));
+      attempts += 1;
+    };
+
+    s.on('connect', () => { attempts = 0; clearTimeout(recheckTimer); });
+    s.on('disconnect', (reason) => {
+      if (reason === 'io server disconnect') scheduleRecheck();
+    });
+    s.on('connect_error', (err) => {
+      if (s.active) return; // lỗi mạng tạm thời: socket.io tự thử lại
+      console.error('[socket] Server từ chối kết nối realtime', err);
+      scheduleRecheck();
+    });
+    // Có mạng lại: thử ngay thay vì chờ hết khoảng lùi
+    const onOnline = () => {
+      if (disposed || s.connected || s.active) return;
+      attempts = 0;
+      scheduleRecheck();
+    };
+    window.addEventListener('online', onOnline);
+
+    return () => {
+      disposed = true;
+      clearTimeout(recheckTimer);
+      window.removeEventListener('online', onOnline);
+      s.disconnect();
+      setSocket(null);
+    };
   }, [token]);
 
   return (

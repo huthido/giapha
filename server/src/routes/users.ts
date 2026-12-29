@@ -1,4 +1,4 @@
-import { Router, Response } from 'express';
+import { Router, Response, NextFunction } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import db from '../db/database';
 import { verifyJWT, requireAdmin, isAdmin, AuthRequest } from '../middleware/auth';
@@ -168,11 +168,21 @@ router.delete('/:id', verifyJWT, requireAdmin, (req: AuthRequest, res: Response)
   res.json({ ok: true });
 });
 
+/**
+ * Thu hồi quyền admin không hỏi mật khẩu nên không được dính hạn mức nhập sai mật khẩu: nếu không,
+ * một quản trị viên vừa gõ sai nhiều lần (hoặc bị người cầm phiên cố tình làm cạn hạn mức) sẽ
+ * không thu hồi được quyền của admin khác trong 15 phút.
+ */
+const limitWhenGrantingAdmin = (req: AuthRequest, res: Response, next: NextFunction): void => {
+  if (req.body?.role === 'admin') passwordLimiter(req, res, next);
+  else next();
+};
+
 // Change a member's role. Admin-only. Guarded against self-lockout: an admin
 // can't change their own role, and the last remaining admin can't be demoted.
 // Cấp quyền admin phải kèm mật khẩu của người thao tác (`admin_password`): quyền admin cho phép
 // đặt lại mật khẩu của mọi người, nên một phiên admin bị lộ không được tự nhân bản thành admin mới.
-router.put('/:id/role', verifyJWT, requireAdmin, passwordLimiter, asyncHandler(async (req: AuthRequest, res: Response): Promise<void> => {
+router.put('/:id/role', verifyJWT, requireAdmin, limitWhenGrantingAdmin, asyncHandler(async (req: AuthRequest, res: Response): Promise<void> => {
   const { role, admin_password } = req.body ?? {};
   if (role !== 'admin' && role !== 'member') {
     res.status(400).json({ error: 'Vai trò không hợp lệ' }); return;
