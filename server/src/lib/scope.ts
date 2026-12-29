@@ -80,14 +80,17 @@ export const branchInFamily = (familyId: string, id: unknown) => byIdInFamily<Br
 export const nodeInFamily = (familyId: string, id: unknown) => byIdInFamily<NodeRow>('family_nodes', familyId, id);
 
 /**
- * Hội thoại mà người này được vào: thuộc gia đình đang mở VÀ họ là thành viên của hội thoại.
- * (Người đã bị gỡ khỏi gia đình không tới được đây: `familyId` chỉ có sau `requireFamily`.)
+ * Hội thoại mà người này được vào: thuộc gia đình `familyId`, họ là thành viên của hội thoại VÀ
+ * còn là thành viên của gia đình đó. Người đã rời / bị gỡ khỏi gia đình vẫn còn dòng trong
+ * `conversation_members` (tin nhắn cũ của họ ở lại) nhưng không vào được hội thoại nữa.
+ * Dùng cho cả REST lẫn socket, và để kiểm NGƯỜI KHÁC (vd. người được gọi).
  */
 export function conversationFor(familyId: string, userId: string, id: unknown): ConversationRow | undefined {
-  if (typeof id !== 'string' || !id) return undefined;
+  if (typeof id !== 'string' || !id || !userId) return undefined;
   return db.prepare(
     `SELECT c.* FROM conversations c
      JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = ?
+     JOIN family_members fm ON fm.family_id = c.family_id AND fm.user_id = cm.user_id
      WHERE c.id = ? AND c.family_id = ?`
   ).get(userId, id, familyId) as ConversationRow | undefined;
 }

@@ -2,6 +2,8 @@ import { Server, Socket } from 'socket.io';
 import { v4 as uuidv4 } from 'uuid';
 import db from '../db/database';
 import { onSafe } from '../lib/safe';
+import { bindIO } from './rooms';
+import { bindSocketFamily, conversationFamily } from './session';
 
 export const MAX_MESSAGE_LENGTH = 10_000;
 
@@ -22,16 +24,20 @@ function rememberSend(key: string, message: unknown) {
   recentSends.set(key, { at: now, message });
 }
 
-export function isConversationMember(convId: unknown, userId: string): convId is string {
-  if (typeof convId !== 'string' || !convId) return false;
-  return !!db.prepare(
-    'SELECT 1 FROM conversation_members WHERE conversation_id = ? AND user_id = ?'
-  ).get(convId, userId);
-}
-
 export function registerChatHandlers(io: Server, socket: Socket, userId: string) {
+  bindIO(io);
+  // Socket vào các phòng của gia đình ghi trong token của nó (thông báo, cập nhật cây, cuộc gọi)
+  bindSocketFamily(socket, userId);
+
+  /**
+   * Hội thoại mở được cho người này trên socket này: thuộc gia đình socket đang mở, họ ở trong
+   * hội thoại và còn là thành viên gia đình (kiểm lại ở mỗi sự kiện).
+   */
+  const isConversationMember = (convId: unknown): convId is string =>
+    conversationFamily(socket, userId, convId) !== null;
+
   onSafe(socket, 'join-conversation', (convId: unknown) => {
-    if (isConversationMember(convId, userId)) socket.join(`conv:${convId}`);
+    if (isConversationMember(convId)) socket.join(`conv:${convId}`);
   });
 
   onSafe(socket, 'leave-conversation', (convId: unknown) => {
@@ -50,7 +56,9 @@ export function registerChatHandlers(io: Server, socket: Socket, userId: string)
     };
 
     const convId = data?.convId;
-    if (!isConversationMember(convId, userId)) {
+    if (!isConversationMember(convId)) {
+      // Kể cả socket này đã vào phòng từ trước: người vừa bị gỡ không được nghe tiếp
+      if (typeof convId === 'string') socket.leave(`conv:${convId}`);
       reply({ ok: false, error: 'Bạn không còn ở trong hội thoại này' });
       return;
     }
@@ -105,18 +113,18 @@ export function registerChatHandlers(io: Server, socket: Socket, userId: string)
 
   onSafe(socket, 'typing', (data: { convId?: unknown } | undefined) => {
     const convId = data?.convId;
-    if (!isConversationMember(convId, userId)) return;
+    if (!isConversationMember(convId)) return;
     socket.to(`conv:${convId}`).emit('user-typing', { convId, userId });
   });
 
   onSafe(socket, 'stop-typing', (data: { convId?: unknown } | undefined) => {
     const convId = data?.convId;
-    if (!isConversationMember(convId, userId)) return;
+    if (!isConversationMember(convId)) return;
     socket.to(`conv:${convId}`).emit('user-stop-typing', { convId, userId });
   });
 
   onSafe(socket, 'mark-read', (convId: unknown) => {
-    if (!isConversationMember(convId, userId)) return;
+    if (!isConversationMember(convId)) return;
     db.prepare(
       `UPDATE messages SET read_by = json_insert(read_by, '$[#]', ?)
        WHERE conversation_id = ? AND NOT (read_by LIKE '%' || ? || '%') AND sender_id != ?`
