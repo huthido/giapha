@@ -26,15 +26,7 @@ export function ReauthNotice() {
 
   const expiresAt = reauthExpiresAt(token);
   const providers = user?.oauth_providers ?? [];
-
-  if (expiresAt !== null && expiresAt > now) {
-    return (
-      <p className="flex items-start gap-2 text-xs text-green-700 dark:text-green-400">
-        <ShieldCheck size={15} className="shrink-0 mt-px" />
-        <span>Bạn đã xác thực lại. Thao tác này làm được đến {formatTime(expiresAt)}.</span>
-      </p>
-    );
-  }
+  const fresh = expiresAt !== null && expiresAt > now;
 
   const start = async (provider: OAuthProvider) => {
     if (starting) return;
@@ -47,6 +39,34 @@ export function ReauthNotice() {
       setStarting(null);
     }
   };
+
+  // Còn hiệu lực (theo đồng hồ máy này): vẫn để lại lối xác thực lại. Đồng hồ máy người dùng lệch
+  // với máy chủ thì máy chủ có thể đã coi là hết hạn và đòi "Xác thực lại"; ẩn nút đi là hết đường.
+  if (fresh) {
+    return (
+      <div className="space-y-1">
+        <p className="flex items-start gap-2 text-xs text-green-700 dark:text-green-400">
+          <ShieldCheck size={15} className="shrink-0 mt-px" />
+          <span>Bạn đã xác thực lại. Thao tác này làm được đến {formatTime(expiresAt)}.</span>
+        </p>
+        <p className={providers.length ? 'text-xs text-gray-500 dark:text-gray-400' : 'hidden'}>
+          Nếu vẫn bị từ chối:{' '}
+          {providers.map((provider, i) => (
+            <span key={provider}>
+              {i > 0 && ' · '}
+              <button type="button" onClick={() => void start(provider)} disabled={starting !== null}
+                className="underline hover:text-gray-700 dark:hover:text-gray-200 disabled:opacity-50">
+                {starting === provider ? 'đang chuyển trang...' : `xác thực lại với ${PROVIDER_NAME[provider]}`}
+              </button>
+            </span>
+          ))}
+        </p>
+        {error && (
+          <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error}</p>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-2">

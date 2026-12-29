@@ -37,8 +37,13 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const token = getToken();
+/**
+ * `tokenOverride`: gọi bằng một token CHƯA lưu (xem api.getAs). Khi đó token đang lưu không bị
+ * đụng tới: server có từ chối token này thì phiên hiện tại cũng không bị đăng xuất, vì bước xử lý
+ * `session_expired` bên dưới chỉ áp dụng khi token vừa gửi chính là token đang lưu.
+ */
+async function request<T>(path: string, options: RequestInit = {}, tokenOverride?: string): Promise<T> {
+  const token = tokenOverride ?? getToken();
   const headers: Record<string, string> = {
     ...(options.headers as Record<string, string>),
   };
@@ -99,6 +104,9 @@ export const SESSION_LOAD_TIMEOUT_MS = 15_000;
 
 export const api = {
   get: <T>(path: string, signal?: AbortSignal) => request<T>(path, signal ? { signal } : undefined),
+  /** GET bằng một token chưa lưu, để kiểm token đó trước khi cho nó thay phiên đang dùng. */
+  getAs: <T>(path: string, token: string, signal?: AbortSignal) =>
+    request<T>(path, signal ? { signal } : undefined, token),
   post: <T>(path: string, body?: object, signal?: AbortSignal) =>
     request<T>(path, { method: 'POST', body: body ? JSON.stringify(body) : undefined, signal }),
   put: <T>(path: string, body?: object) =>

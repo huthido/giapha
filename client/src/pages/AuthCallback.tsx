@@ -62,19 +62,23 @@ export function AuthCallback() {
     }
 
     const finish = async () => {
-      // Lưu token tạm để gọi /auth/me. Mọi bước chờ máy chủ ở trang này đều có giới hạn thời
-      // gian: trang chỉ có vòng quay, treo là người dùng không còn lối ra.
-      const previousToken = localStorage.getItem('giapha_token');
-      localStorage.setItem('giapha_token', token);
+      // Xác thực lại khi đang đăng nhập: token mới chỉ được thay phiên đang dùng SAU KHI tải được
+      // người dùng theo nó. Hỏng ở bước này thì phiên cũ còn nguyên, không ai bị đăng xuất, và
+      // AuthProvider (đang tải người dùng theo token cũ) không bị token đổi qua đổi lại làm kẹt
+      // màn chờ.
+      const keepSession = isReauth && !!localStorage.getItem('giapha_token');
+      // Đăng nhập: lưu token tạm để gọi /auth/me. Mọi bước chờ máy chủ ở trang này đều có giới
+      // hạn thời gian: trang chỉ có vòng quay, treo là người dùng không còn lối ra.
+      if (!keepSession) localStorage.setItem('giapha_token', token);
       let user: User;
       const meTimeout = timeoutSignal(SESSION_LOAD_TIMEOUT_MS);
       try {
-        user = await api.get<User>('/auth/me', meTimeout.signal);
+        user = keepSession
+          ? await api.getAs<User>('/auth/me', token, meTimeout.signal)
+          : await api.get<User>('/auth/me', meTimeout.signal);
       } catch (err) {
         console.error('[auth] Đăng nhập qua Google/Facebook: không tải được thông tin tài khoản', err);
-        if (isReauth && previousToken) {
-          // Xác thực lại hỏng ở bước cuối: trả lại phiên đang dùng thay vì đăng xuất người dùng
-          localStorage.setItem('giapha_token', previousToken);
+        if (keepSession) {
           showToast(`Chưa xác thực lại được: ${reasonOf(err)}`, 'error');
           navigate('/admin', { replace: true });
           return;

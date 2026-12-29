@@ -187,11 +187,12 @@ if (FACEBOOK_APP_ID && FACEBOOK_APP_SECRET) {
             done(null, false, { code: 'reauth_wrong_account' satisfies ReauthFailure });
             return;
           }
-          // Không hỏi được Facebook là sự cố (done(err)), khác với "chưa xác thực lại"
-          facebookFreshness(accessToken, FACEBOOK_APP_ID, FACEBOOK_APP_SECRET, reauth.nonce).then(
-            freshness => concludeReauth('facebook', target, freshness, done),
-            (err: unknown) => done(err),
-          );
+          // Không hỏi được Facebook là sự cố (done(err)), khác với "chưa xác thực lại".
+          // `.catch` đứng SAU `.then` để lỗi ném trong lúc kết luận (ký token, đọc DB) cũng tới
+          // được passport; callback xác thực lại tự bỏ qua nếu phản hồi đã gửi.
+          facebookFreshness(accessToken, FACEBOOK_APP_ID, FACEBOOK_APP_SECRET, reauth.nonce)
+            .then(freshness => concludeReauth('facebook', target, freshness, done))
+            .catch((err: unknown) => done(err));
           return;
         }
         const user = findOrCreate({

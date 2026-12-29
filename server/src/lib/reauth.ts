@@ -115,7 +115,18 @@ export async function facebookFreshness(
   // Ứng dụng bật "Require App Secret" thì mọi lệnh gọi Graph phải kèm bằng chứng này; không bật thì thừa vô hại
   url.searchParams.set('appsecret_proof', crypto.createHmac('sha256', appSecret).update(accessToken).digest('hex'));
   const res = await fetchImpl(url, { signal: AbortSignal.timeout(8000) });
-  if (!res.ok) throw new Error(`Facebook trả mã ${res.status} khi hỏi thông tin token`);
+  if (!res.ok) {
+    // Lý do Facebook đưa ra (sai appsecret_proof, sai client_id, bị giới hạn gọi…) nằm trong thân
+    // phản hồi; không có nó người vận hành không biết phải sửa gì. Không ghi URL: có token trong đó.
+    const failure: unknown = await res.json().catch(() => null);
+    const detail = typeof failure === 'object' && failure !== null
+      ? (failure as { error?: { code?: unknown; type?: unknown; message?: unknown } }).error
+      : undefined;
+    const reason = detail && typeof detail.message === 'string'
+      ? `: ${detail.message} (loại ${String(detail.type)}, mã ${String(detail.code)})`
+      : '';
+    throw new Error(`Facebook trả mã ${res.status} khi hỏi thông tin token${reason}`);
+  }
   const body: unknown = await res.json();
   const nonce = typeof body === 'object' && body !== null ? (body as { auth_nonce?: unknown }).auth_nonce : undefined;
   if (typeof nonce !== 'string' || !nonce) return 'unknown';
