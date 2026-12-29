@@ -32,19 +32,40 @@ export const ownPasswordBody = (input: OwnPasswordInput): { current_password: st
   ({ current_password: input.current, new_password: input.next });
 
 // ── Đã gửi mật khẩu mới nhưng không nhận được phản hồi ───────────────────────────────────────
-// Mất mạng, quá giờ hay 5xx sau khi gửi: server có thể đã đổi mật khẩu và thu hồi phiên này. Lần
-// gọi kế tiếp sẽ đưa người dùng về màn hình đăng nhập, nơi họ dễ gõ mật khẩu cũ mà không hiểu vì
-// sao sai. Ghi lại MỘT CỜ (không lưu mật khẩu) để màn hình đăng nhập nhắc cho tới khi họ đăng
-// nhập được; toast tự tắt sau vài giây nên không đủ.
+// Mất mạng, quá giờ hay 5xx sau khi gửi: server có thể đã đổi mật khẩu và thu hồi phiên này. Sau
+// đó người dùng về màn hình đăng nhập (bị đưa về vì phiên hết hiệu lực, hoặc tự đăng xuất), nơi họ
+// dễ gõ mật khẩu cũ mà không hiểu vì sao sai. Ghi lại TÀI KHOẢN nào đang ở tình trạng đó (không lưu
+// mật khẩu) để màn hình đăng nhập nhắc; toast tự tắt sau vài giây nên không đủ.
+//
+// Lời nhắc nêu rõ tài khoản, nên người khác đăng nhập trên cùng tab không nhầm là của mình. Nó chỉ
+// được bỏ khi đã RÕ kết quả cho đúng tài khoản đó: tài khoản đó đăng nhập được, hoặc phiên của nó
+// vừa được server trả lời là còn sống. Tự đăng xuất không làm rõ được gì nên không bỏ.
 
 const MAYBE_CHANGED_KEY = 'giapha_password_maybe_changed';
 
-export const PASSWORD_MAYBE_CHANGED_NOTICE =
-  'Bạn vừa đặt mật khẩu mới khi vào hoặc tạo một gia đình, nhưng máy chủ chưa kịp trả lời nên chưa rõ mật khẩu đã được đổi hay chưa. '
-  + 'Hãy thử đăng nhập bằng mật khẩu mới vừa đặt; nếu không được thì dùng mật khẩu cũ.';
+/** sessionStorage: chỉ của tab này, mất khi đóng tab. `email`: tài khoản vừa gửi mật khẩu mới. */
+export function rememberPasswordMaybeChanged(email: string | null | undefined): void {
+  sessionStorage.setItem(MAYBE_CHANGED_KEY, email ?? '');
+}
 
-/** sessionStorage: chỉ của tab này, mất khi đóng tab. */
-export const rememberPasswordMaybeChanged = (): void => sessionStorage.setItem(MAYBE_CHANGED_KEY, '1');
-export const passwordMaybeChanged = (): boolean => sessionStorage.getItem(MAYBE_CHANGED_KEY) === '1';
-/** Gọi khi đã rõ kết quả: đăng nhập được, hoặc phiên đang dùng vừa vào / tạo gia đình thành công. */
-export const forgetPasswordMaybeChanged = (): void => sessionStorage.removeItem(MAYBE_CHANGED_KEY);
+/** Lời nhắc cho màn hình đăng nhập, hoặc null khi không có tài khoản nào đang chưa rõ kết quả. */
+export function passwordMaybeChangedNotice(): string | null {
+  const email = sessionStorage.getItem(MAYBE_CHANGED_KEY);
+  if (email === null) return null;
+  const account = email ? `Tài khoản ${email}` : 'Tài khoản dùng trên trình duyệt này';
+  return `${account} vừa đặt mật khẩu mới khi vào hoặc tạo một gia đình, nhưng máy chủ chưa kịp trả lời nên chưa rõ mật khẩu đã được đổi hay chưa. `
+    + 'Hãy thử đăng nhập bằng mật khẩu mới vừa đặt; nếu không được thì dùng mật khẩu cũ.';
+}
+
+/**
+ * Gọi khi đã rõ kết quả cho tài khoản `email`: nó vừa đăng nhập được, hoặc phiên của nó vừa được
+ * server trả lời. Lời nhắc của MỘT TÀI KHOẢN KHÁC thì để nguyên.
+ */
+export function forgetPasswordMaybeChanged(email: string | null | undefined): void {
+  const noted = sessionStorage.getItem(MAYBE_CHANGED_KEY);
+  if (noted === null) return;
+  // Lời nhắc có tên tài khoản thì chỉ đúng tài khoản đó mới bỏ được nó; không biết ai vừa đăng nhập
+  // thì cũng giữ. Lời nhắc không tên (không lấy được email lúc ghi) thì ai đăng nhập được cũng bỏ.
+  if (noted && noted.toLowerCase() !== (email ?? '').toLowerCase()) return;
+  sessionStorage.removeItem(MAYBE_CHANGED_KEY);
+}

@@ -14,7 +14,7 @@ import { formatDate } from '../lib/utils';
 import { OwnPasswordField } from '../components/auth/OwnPasswordField';
 import {
   needsOwnPassword, ownPasswordBody, ownPasswordReady, EMPTY_OWN_PASSWORD,
-  rememberPasswordMaybeChanged, passwordMaybeChanged, PASSWORD_MAYBE_CHANGED_NOTICE,
+  rememberPasswordMaybeChanged, passwordMaybeChangedNotice,
 } from '../lib/ownPassword';
 import type { OwnPasswordState } from '../lib/ownPassword';
 
@@ -172,7 +172,7 @@ export function Join() {
    * trang nói đúng lý do thay vì để họ bấm mãi. Thử lại là an toàn kể cả khi lần trước server đã
    * nhận mà phản hồi không về tới đây: server trả lại token của gia đình đó cho chính người đã nhận.
    */
-  const joinFamily = async (): Promise<FamilySession | null> => {
+  const joinFamily = async (account: User): Promise<FamilySession | null> => {
     clearPendingInvite();
     const timeout = timeoutSignal(SESSION_LOAD_TIMEOUT_MS);
     const sentPassword = ownPasswordNeeded && ownPasswordReady(ownPassword) ? ownPassword : undefined;
@@ -196,7 +196,7 @@ export function Join() {
       // được, hay lỗi 5xx (proxy / máy chủ hỏng sau khi đã ghi xong) thì không biết đã nhận hay chưa.
       const refused = err instanceof ApiError && err.status >= 400 && err.status < 500;
       // Để lại cờ cho màn hình đăng nhập nhắc lại (toast tự tắt sau vài giây), xem lib/ownPassword
-      if (sentPassword && !refused) rememberPasswordMaybeChanged();
+      if (sentPassword && !refused) rememberPasswordMaybeChanged(account.email);
       showToast(refused
         ? `Chưa nhận được lời mời: ${reason}`
         : sentPassword
@@ -218,7 +218,8 @@ export function Join() {
     setAccepting(true);
     try {
       login(authToken, userObj);
-      const joined = await joinFamily();
+      // userObj chứ không phải `user` của context: state chưa kịp đổi trong lần vẽ này
+      const joined = await joinFamily(userObj);
       if (!joined) return;
       login(joined.token, {
         ...userObj,
@@ -240,7 +241,7 @@ export function Join() {
     if (!user) return;
     setAccepting(true);
     try {
-      const joined = await joinFamily();
+      const joined = await joinFamily(user);
       // Người đang đăng nhập có thể đang mở một gia đình khác trong tab này: tải lại cả trang với
       // token mới để không sót dữ liệu của gia đình cũ trong bộ nhớ (như khi đổi gia đình).
       if (joined) adoptFamilySession(joined);
@@ -281,6 +282,8 @@ export function Join() {
   };
 
   const inputClass = 'w-full px-4 py-3 border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-400 dark:focus:ring-amber-500 text-sm';
+  // Đọc mỗi lần vẽ: cờ được đặt / bỏ ngoài React (lib/ownPassword), và trang vẽ lại khi đăng xuất
+  const passwordNotice = passwordMaybeChangedNotice();
 
   if (previewLoading) {
     return (
@@ -404,9 +407,9 @@ export function Join() {
                 </div>
               )}
               {/* Bị đăng xuất ngay sau khi gửi mật khẩu mới mà không nhận được phản hồi */}
-              {passwordMaybeChanged() && (
+              {passwordNotice && (
                 <div role="alert" className="mb-5 px-4 py-3 rounded-xl text-sm bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200">
-                  {PASSWORD_MAYBE_CHANGED_NOTICE}
+                  {passwordNotice}
                 </div>
               )}
 

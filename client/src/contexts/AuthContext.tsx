@@ -190,9 +190,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const login = (t: string, u: User) => {
-    // Vừa đăng nhập được (hoặc phiên vừa nhận token mới): lời nhắc "chưa rõ mật khẩu đã đổi hay
-    // chưa" ở màn hình đăng nhập hết việc
-    forgetPasswordMaybeChanged();
+    // Tài khoản này vừa đăng nhập được (hoặc phiên vừa nhận token mới): lời nhắc "chưa rõ mật
+    // khẩu đã đổi hay chưa" dành cho nó ở màn hình đăng nhập hết việc
+    forgetPasswordMaybeChanged(u.email);
     localStorage.setItem('giapha_token', t);
     setToken(t);
     setUser(u);
@@ -201,10 +201,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const logout = () => {
-    // Tự đăng xuất: lời nhắc "chưa rõ mật khẩu đã đổi hay chưa" chỉ dành cho người bị đưa về trang
-    // đăng nhập vì phiên hết hiệu lực (đường đó đi qua SESSION_EXPIRED_EVENT, không qua đây).
-    // Không xoá thì người đăng nhập sau trên cùng tab cũng thấy nó.
-    forgetPasswordMaybeChanged();
+    // KHÔNG bỏ lời nhắc "chưa rõ mật khẩu đã đổi hay chưa" ở đây: đăng xuất không cho biết gì về
+    // kết quả của yêu cầu trước đó, và người này sắp cần đúng lời nhắc ấy ở màn hình đăng nhập.
     localStorage.removeItem('giapha_token');
     setToken(null);
     setUser(null);
@@ -223,14 +221,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (localStorage.getItem('giapha_token') === expected) {
       setUser(fresh);
       // Phiên này còn sống, tức yêu cầu "chưa rõ kết quả" trước đó đã không đổi mật khẩu
-      forgetPasswordMaybeChanged();
+      forgetPasswordMaybeChanged(fresh.email);
     }
     return fresh;
   };
 
   const adoptFamilySession = (session: FamilySession, path = '/') => {
     // Phiên này vừa được server cấp token mới: không còn gì "chưa rõ" về mật khẩu của nó
-    forgetPasswordMaybeChanged();
+    forgetPasswordMaybeChanged(userRef.current?.email);
     localStorage.setItem('giapha_token', session.token);
     window.location.assign(path);
   };
