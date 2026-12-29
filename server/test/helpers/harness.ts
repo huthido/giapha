@@ -185,6 +185,7 @@ export async function startServer(
       await terminate(running);
       try {
         running = await launch();
+        stoppedByHarness = false; // server mới đang chạy: nó tự thoát thì phải được ghi nhận
       } catch (err) {
         // Server mới không lên: dừng nó, và để `running` trỏ vào nó (đã chết do bộ thử dừng) thay
         // vì tiến trình cũ, kẻo stop() bỏ sót tiến trình mới hoặc báo nhầm "server đã tự thoát".

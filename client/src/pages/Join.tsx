@@ -70,8 +70,28 @@ export function Join() {
         setPreview(data);
         setName(data.invitee_name ?? '');
       })
-      .catch((err: unknown) => {
+      .catch(async (err: unknown) => {
         if (stale) return;
+        // Lời mời "đã dùng" có thể do CHÍNH người đang đăng nhập đã nhận ở lần trước mà phản hồi
+        // không về tới trình duyệt (rồi họ tải lại trang, hoặc được trang đăng nhập Google/Facebook
+        // đưa về đây). Hỏi lại server: nó chỉ trả token cho đúng người đã nhận và còn là thành
+        // viên, không ghi gì thêm; ai khác thì vẫn bị từ chối và trang báo lỗi như thường.
+        if (err instanceof ApiError && err.status === 410 && localStorage.getItem('giapha_token')) {
+          const retry = timeoutSignal(SESSION_LOAD_TIMEOUT_MS);
+          try {
+            const joined = await api.post<FamilySession>(`/invites/accept/${token}`, undefined, retry.signal);
+            if (!stale) adoptFamilySession(joined);
+            return;
+          } catch (again) {
+            // Bị từ chối (4xx) là chuyện thường: lời mời đã dùng bởi người khác. Lỗi khác thì ghi lại.
+            if (!(again instanceof ApiError && again.status >= 400 && again.status < 500)) {
+              console.error('[join] Chưa hỏi lại được lời mời đã dùng', again);
+            }
+          } finally {
+            retry.cancel();
+          }
+          if (stale) return;
+        }
         // Chỉ câu trả lời 4xx của server mới nói lên điều gì về lời mời; còn lại là hỏng đường truyền
         const rejected = err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 429;
         if (!rejected) console.error('[join] Chưa tải được lời mời', err);
@@ -86,7 +106,7 @@ export function Join() {
         if (!stale) setPreviewLoading(false);
       });
     return () => { stale = true; timeout.cancel(); };
-  }, [token, previewAttempt]);
+  }, [token, previewAttempt]); // eslint-disable-line react-hooks/exhaustive-deps -- adoptFamilySession không đổi hành vi giữa các lần vẽ
 
   const retryPreview = () => {
     setPreviewFailure(null);
@@ -117,9 +137,10 @@ export function Join() {
       console.error('[join] Chưa nhận được lời mời', err);
       const timedOut = err instanceof DOMException && err.name === 'AbortError';
       const reason = timedOut ? 'Máy chủ phản hồi quá chậm' : err instanceof Error && err.message ? err.message : 'Đã xảy ra lỗi';
-      // Chỉ câu trả lời của server (ApiError) mới chắc là CHƯA nhận; mất mạng / quá giờ / phản hồi
-      // không đọc được thì không biết server đã nhận hay chưa.
-      showToast(err instanceof ApiError
+      // Chỉ khi server TỪ CHỐI (4xx) mới chắc là chưa nhận. Mất mạng, quá giờ, phản hồi không đọc
+      // được, hay lỗi 5xx (proxy / máy chủ hỏng sau khi đã ghi xong) thì không biết đã nhận hay chưa.
+      const refused = err instanceof ApiError && err.status >= 400 && err.status < 500;
+      showToast(refused
         ? `Chưa nhận được lời mời: ${reason}`
         : `Chưa rõ lời mời đã được nhận hay chưa (${reason}). Hãy bấm "Chấp nhận lời mời" để thử lại.`, 'error');
       if (err instanceof ApiError && (err.status === 404 || err.status === 410)) retryPreview();
