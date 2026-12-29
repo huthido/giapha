@@ -33,7 +33,28 @@ export interface TestServer {
   openDb(): Db;
   /** Những gì server đã in ra, để đưa vào thông báo khi một phép thử hỏng. */
   output(): string;
-  stop(): Promise<void>;
+  /**
+   * Dừng server và xoá thư mục tạm. NÉM LỖI (kèm log của server) nếu trong lúc chạy server đã trả
+   * một phản hồi 5xx hoặc in ra lỗi không ai bắt: phép thử nào cũng coi đó là hỏng, kể cả khi mọi
+   * khẳng định của nó đều đạt. Truyền `allowServerErrors` khi phép thử cố ý gây lỗi máy chủ.
+   */
+  stop(options?: { allowServerErrors?: boolean }): Promise<void>;
+  /** `call` ghi lại ở đây mỗi phản hồi 5xx nó nhận được. */
+  serverErrors: string[];
+}
+
+/** Dòng log cho thấy server gặp lỗi mà không route nào xử lý. */
+const UNHANDLED_LOG = /\[unhandledRejection\]|\[uncaughtException\]|\[error\] |\[socket\] lỗi/;
+
+const hasExited = (child: ChildProcess): boolean => child.exitCode !== null || child.signalCode !== null;
+
+/** Dừng tiến trình con và chờ nó thoát hẳn; quá hạn thì giết thẳng. Không làm gì nếu nó đã thoát. */
+async function terminate(child: ChildProcess): Promise<void> {
+  if (hasExited(child)) return;
+  const exited = once(child, 'exit');
+  child.kill();
+  const timer = setTimeout(() => child.kill('SIGKILL'), STOP_TIMEOUT_MS);
+  try { await exited; } finally { clearTimeout(timer); }
 }
 
 async function freePort(): Promise<number> {
@@ -75,11 +96,13 @@ async function waitUntilHealthy(url: string, child: ChildProcess, output: () => 
   const deadline = Date.now() + START_TIMEOUT_MS;
   let lastError: unknown = null;
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
-      throw new Error(`Server thử thoát sớm với mã ${child.exitCode}:\n${output()}`);
+    // Chết vì tín hiệu (SIGSEGV của module native, SIGKILL khi hết RAM) thì exitCode vẫn null
+    if (hasExited(child)) {
+      throw new Error(`Server thử thoát sớm (mã ${child.exitCode}, tín hiệu ${child.signalCode}):\n${output()}`);
     }
     try {
-      const res = await fetch(`${url}/api/health`);
+      // Có hạn riêng cho từng lần hỏi: server nhận kết nối mà không trả lời thì vẫn tới được hạn chung
+      const res = await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(2000) });
       if (res.ok) return;
       lastError = new Error(`/api/health trả ${res.status}`);
     } catch (err) {
@@ -118,27 +141,27 @@ export async function startServer(prepare?: (dir: string) => void | Promise<void
     const running = child;
     await waitUntilHealthy(url, running, output);
 
-    const stop = async (): Promise<void> => {
-      if (running.exitCode === null && running.signalCode === null) {
-        const exited = once(running, 'exit');
-        running.kill();
-        const timer = setTimeout(() => running.kill('SIGKILL'), STOP_TIMEOUT_MS);
-        try { await exited; } finally { clearTimeout(timer); }
-      }
+    const serverErrors: string[] = [];
+    const stop = async (options: { allowServerErrors?: boolean } = {}): Promise<void> => {
+      await terminate(running);
       removeDir();
+      if (options.allowServerErrors) return;
+      const logged = output().split('\n').filter(line => UNHANDLED_LOG.test(line));
+      if (serverErrors.length || logged.length) {
+        throw new Error(
+          `Server thử đã gặp lỗi máy chủ trong lúc chạy (${serverErrors.length} phản hồi 5xx, ${logged.length} dòng lỗi):\n` +
+          [...serverErrors, ...logged].slice(0, 20).join('\n') + `\n--- log của server ---\n${output().slice(-8000)}`
+        );
+      }
     };
 
     return {
-      url, dir, dbPath, uploadDir, output, stop,
+      url, dir, dbPath, uploadDir, output, stop, serverErrors,
       openDb: () => new Database(dbPath, { readonly: true, fileMustExist: true }),
     };
   } catch (err) {
     // Không để lại tiến trình hay thư mục tạm khi khởi động hỏng
-    if (child && child.exitCode === null) {
-      const exited = once(child, 'exit');
-      child.kill();
-      await exited;
-    }
+    if (child) await terminate(child);
     removeDir();
     throw err;
   }
@@ -192,6 +215,7 @@ export async function call<T = any>( // eslint-disable-line @typescript-eslint/n
   if (text) {
     try { parsed = JSON.parse(text); } catch { parsed = text; } // phản hồi không phải JSON (vd. file ảnh, "Unauthorized")
   }
+  if (res.status >= 500) server.serverErrors.push(`${method} ${route} → ${res.status} ${text.slice(0, 200)}`);
   return { status: res.status, body: parsed as T, text };
 }
 
@@ -215,7 +239,7 @@ export async function register(server: TestServer, name: string): Promise<Regist
     headers: { 'X-Forwarded-For': ip },
   });
   if (res.status !== 201) {
-    throw new Error(`Đăng ký "${name}" trả ${res.status}: ${res.text}`);
+    throw new Error(`Đăng ký "${name}" trả ${res.status}: ${res.text}\n--- log của server ---\n${server.output().slice(-4000)}`);
   }
   return { id: res.body.user.id, token: res.body.token, ip, email, password, name };
 }

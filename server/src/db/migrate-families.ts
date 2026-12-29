@@ -15,6 +15,11 @@ import { FAMILY_SCOPED_TABLES } from './family-guards';
  *   Không chép được thì không migrate.
  * - Dữ liệu cũ gom vào một gia đình đầu tiên. Tài khoản chưa nối vào cây (xem `detachedAccounts`)
  *   giữ nguyên tài khoản nhưng không là thành viên; nội dung họ đã đăng ở lại gia đình đó.
+ * - KHÔNG dòng nào bị xoá hay đổi trạng thái. Hệ quả mà tầng route phải gánh (và bộ thử cách ly
+ *   kiểm): node trên cây, yêu cầu quan hệ đang chờ, lời mời và link chia sẻ của một người KHÔNG
+ *   còn là thành viên vẫn nằm trong DB nhưng không có hiệu lực — route chỉ hiện / duyệt yêu cầu
+ *   khi cả hai đầu còn là thành viên, chỉ phục vụ lời mời và link chia sẻ khi người tạo còn là
+ *   thành viên. Người đó được mời lại thì những thứ này có hiệu lực trở lại.
  *
  * Quay lui: mã cũ không chạy được trên DB đã migrate. Cần quay lui thì dừng server, chép file
  * `giapha-truoc-nhieu-gia-dinh-*.db` đè lên `giapha.db` (xoá `giapha.db-wal`, `giapha.db-shm`)
@@ -26,6 +31,7 @@ const SCHEMA_VERSION_BEFORE = 1;
 
 export const PRE_MIGRATION_BACKUP_PREFIX = 'giapha-truoc-nhieu-gia-dinh-';
 const PRE_MIGRATION_BACKUP_KEEP = 5;
+const PARTIAL_SUFFIX = '.dang-ghi';
 
 /** Các bảng có trước migration: số dòng của chúng không được đổi. */
 const LEGACY_TABLES = [
@@ -219,31 +225,58 @@ function createPreMigrationBackup(db: DatabaseType, backupDir: string, log: (m: 
   fs.mkdirSync(backupDir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const target = path.join(backupDir, `${PRE_MIGRATION_BACKUP_PREFIX}${stamp}.db`);
-  db.prepare('VACUUM INTO ?').run(target);
-
-  // Bản sao phải mở được, lành lặn và có đủ người dùng thì mới coi là dùng được.
-  const copy = new Database(target, { readonly: true, fileMustExist: true });
+  // Ghi ra tên tạm, kiểm đạt rồi mới đổi sang tên chính thức: file mang tên chính thức luôn là
+  // một bản sao đã kiểm, người vận hành không thể khôi phục nhầm từ một bản dở dang.
+  const partial = `${target}${PARTIAL_SUFFIX}`;
   try {
-    const check = copy.pragma('quick_check', { simple: true });
-    if (check !== 'ok') throw new Error(`bản sao lưu ${target} không lành lặn: ${String(check)}`);
-    for (const table of LEGACY_TABLES) {
-      const [original, copied] = [count(db, table), count(copy, table)];
-      if (original !== copied) {
-        throw new Error(`bản sao lưu ${target} thiếu dữ liệu ở bảng ${table}: ${copied}/${original} dòng`);
+    db.prepare('VACUUM INTO ?').run(partial);
+    const copy = new Database(partial, { readonly: true, fileMustExist: true });
+    try {
+      const check = copy.pragma('quick_check', { simple: true });
+      if (check !== 'ok') throw new Error(`bản sao lưu không lành lặn: ${String(check)}`);
+      for (const table of LEGACY_TABLES) {
+        const [original, copied] = [count(db, table), count(copy, table)];
+        if (original !== copied) {
+          throw new Error(`bản sao lưu thiếu dữ liệu ở bảng ${table}: ${copied}/${original} dòng`);
+        }
       }
+    } finally {
+      copy.close();
     }
-  } finally {
-    copy.close();
+    fs.renameSync(partial, target);
+  } catch (err) {
+    // Bỏ file dở dang; lỗi lúc xoá chỉ ghi lại, lỗi được ném ra vẫn là lỗi gốc.
+    try {
+      fs.rmSync(partial, { force: true });
+    } catch (cleanupErr) {
+      log(`[migration] Không xoá được bản sao lưu dở dang ${partial}: ${String(cleanupErr)}`);
+    }
+    throw new Error(`[migration] Không tạo được bản sao DB trước khi tách gia đình (${target}): ${(err as Error).message}`, { cause: err });
   }
   log(`[migration] Đã chép DB trước khi tách gia đình: ${target}`);
 
-  // Server khởi động lại nhiều lần khi migration hỏng thì mỗi lần thêm một bản: chỉ giữ vài bản mới nhất.
-  const old = fs.readdirSync(backupDir)
-    .filter(f => f.startsWith(PRE_MIGRATION_BACKUP_PREFIX) && f.endsWith('.db'))
-    .sort()
-    .reverse()
-    .slice(PRE_MIGRATION_BACKUP_KEEP);
-  for (const f of old) fs.unlinkSync(path.join(backupDir, f));
+  // Migration hỏng rồi server khởi động lại nhiều lần thì mỗi lần thêm một bản: chỉ giữ vài bản
+  // mới nhất. Dọn dẹp là phụ: bản sao mới đã an toàn, nên không xoá được file cũ (đang bị mở, sai
+  // quyền…) thì chỉ ghi lại rồi đi tiếp, không vì thế mà chặn migration.
+  let files: string[] = [];
+  try {
+    files = fs.readdirSync(backupDir);
+  } catch (err) {
+    log(`[migration] Không liệt kê được ${backupDir} để dọn bản sao cũ: ${String(err)}`);
+  }
+  const official = files.filter(name => name.startsWith(PRE_MIGRATION_BACKUP_PREFIX) && name.endsWith('.db'));
+  const stale = [
+    ...official.sort().reverse().slice(PRE_MIGRATION_BACKUP_KEEP),
+    // File dở dang của một lần chạy trước bị ngắt giữa chừng (mất điện, bị kill)
+    ...files.filter(name => name.startsWith(PRE_MIGRATION_BACKUP_PREFIX) && name.endsWith(PARTIAL_SUFFIX)),
+  ];
+  for (const name of stale) {
+    try {
+      fs.unlinkSync(path.join(backupDir, name));
+    } catch (err) {
+      log(`[migration] Không xoá được bản sao cũ ${name}: ${String(err)}`);
+    }
+  }
   return target;
 }
 

@@ -39,9 +39,14 @@ interface Guard { name: string; sql: string }
 
 function buildGuards(): Guard[] {
   const guards: Guard[] = [];
-  const add = (name: string, timing: string, body: string[]) => {
-    guards.push({ name, sql: `CREATE TRIGGER ${name} ${timing}\nBEGIN\n  ${body.join('\n  ')}\nEND` });
+  const add = (name: string, timing: string, body: string[], when?: string) => {
+    const condition = when ? `\nWHEN ${when}` : '';
+    guards.push({ name, sql: `CREATE TRIGGER ${name} ${timing}${condition}\nBEGIN\n  ${body.join('\n  ')}\nEND` });
   };
+  // Trigger UPDATE OF chạy cả khi câu UPDATE ghi lại đúng giá trị cũ (route thường SET đủ mọi cột).
+  // Chỉ kiểm khi giá trị THẬT SỰ đổi: không thì một dòng có sẵn trỏ tới người đã rời gia đình
+  // (vd. sự kiện của tài khoản bị tách lúc migrate) sẽ không sửa được cả tiêu đề.
+  const changed = (column: string) => `NEW.${column} IS NOT OLD.${column}`;
 
   for (const table of FAMILY_SCOPED_TABLES) {
     add(`guard_${table}_family_set`, `BEFORE INSERT ON ${table}`, [
@@ -55,25 +60,25 @@ function buildGuards(): Guard[] {
   for (const { table, creator } of OWNED_TABLES) {
     const check = [abortIf(`${table}.${creator} khong thuoc gia dinh`, `NOT ${isMember('NEW.family_id', `NEW.${creator}`)}`)];
     add(`guard_${table}_creator_ins`, `BEFORE INSERT ON ${table}`, check);
-    add(`guard_${table}_creator_upd`, `BEFORE UPDATE OF ${creator} ON ${table}`, check);
+    add(`guard_${table}_creator_upd`, `BEFORE UPDATE OF ${creator} ON ${table}`, check, changed(creator));
   }
 
   // Người được gắn vào sự kiện / người gốc của nhánh phải thuộc cùng gia đình
   const eventSubject = [abortIf('events.user_id khong thuoc gia dinh',
     `NEW.user_id IS NOT NULL AND NOT ${isMember('NEW.family_id', 'NEW.user_id')}`)];
   add('guard_events_subject_ins', 'BEFORE INSERT ON events', eventSubject);
-  add('guard_events_subject_upd', 'BEFORE UPDATE OF user_id ON events', eventSubject);
+  add('guard_events_subject_upd', 'BEFORE UPDATE OF user_id ON events', eventSubject, changed('user_id'));
 
   const branchRoot = [abortIf('branches.root_user_id khong thuoc gia dinh',
     `NOT ${isMember('NEW.family_id', 'NEW.root_user_id')}`)];
   add('guard_branches_root_ins', 'BEFORE INSERT ON branches', branchRoot);
-  add('guard_branches_root_upd', 'BEFORE UPDATE OF root_user_id ON branches', branchRoot);
+  add('guard_branches_root_upd', 'BEFORE UPDATE OF root_user_id ON branches', branchRoot, changed('root_user_id'));
 
   // Link chia sẻ nhánh: nhánh phải cùng gia đình với link
-  add('guard_tree_shares_branch_ins', 'BEFORE INSERT ON tree_shares', [
-    abortIf('tree_shares.branch_id thuoc gia dinh khac',
-      'NEW.branch_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM branches WHERE id = NEW.branch_id AND family_id = NEW.family_id)'),
-  ]);
+  const shareBranch = [abortIf('tree_shares.branch_id thuoc gia dinh khac',
+    'NEW.branch_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM branches WHERE id = NEW.branch_id AND family_id = NEW.family_id)')];
+  add('guard_tree_shares_branch_ins', 'BEFORE INSERT ON tree_shares', shareBranch);
+  add('guard_tree_shares_branch_upd', 'BEFORE UPDATE OF branch_id ON tree_shares', shareBranch, changed('branch_id'));
 
   add('guard_notifications_user_ins', 'BEFORE INSERT ON notifications', [
     abortIf('notifications.user_id khong thuoc gia dinh', `NOT ${isMember('NEW.family_id', 'NEW.user_id')}`),
@@ -93,14 +98,12 @@ function buildGuards(): Guard[] {
   add('guard_family_nodes_user_ins', 'BEFORE INSERT ON family_nodes', [
     abortIf('family_nodes.user_id khong thuoc gia dinh', `NOT ${isMember('NEW.family_id', 'NEW.user_id')}`),
   ]);
-  const nodeLinks = [
-    abortIf('family_nodes.parent_node_id thuoc gia dinh khac',
-      'NEW.parent_node_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM family_nodes WHERE id = NEW.parent_node_id AND family_id = NEW.family_id)'),
-    abortIf('family_nodes.spouse_node_id thuoc gia dinh khac',
-      'NEW.spouse_node_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM family_nodes WHERE id = NEW.spouse_node_id AND family_id = NEW.family_id)'),
-  ];
-  add('guard_family_nodes_links_ins', 'BEFORE INSERT ON family_nodes', nodeLinks);
-  add('guard_family_nodes_links_upd', 'BEFORE UPDATE OF parent_node_id, spouse_node_id ON family_nodes', nodeLinks);
+  for (const link of ['parent_node_id', 'spouse_node_id']) {
+    const check = [abortIf(`family_nodes.${link} thuoc gia dinh khac`,
+      `NEW.${link} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM family_nodes WHERE id = NEW.${link} AND family_id = NEW.family_id)`)];
+    add(`guard_family_nodes_${link}_ins`, 'BEFORE INSERT ON family_nodes', check);
+    add(`guard_family_nodes_${link}_upd`, `BEFORE UPDATE OF ${link} ON family_nodes`, check, changed(link));
+  }
 
   // Bảng con: người ghi phải là thành viên gia đình của bảng cha
   const memberOfParent = (parent: string, parentId: string, user: string) =>

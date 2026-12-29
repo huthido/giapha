@@ -340,6 +340,44 @@ describe('migration: hỏng giữa chừng thì DB còn nguyên', () => {
   });
 });
 
+describe('migration: bản sao trước khi đổi', () => {
+  test('bản dở dang của lần chạy trước bị dọn, chỉ còn bản đã kiểm', () => {
+    const legacy = buildLegacyDb(tempDir());
+    fs.mkdirSync(legacy.backupDir, { recursive: true });
+    const stalePartial = path.join(legacy.backupDir, `${PRE_MIGRATION_BACKUP_PREFIX}2020-01-01T00-00-00-000Z.db.dang-ghi`);
+    fs.writeFileSync(stalePartial, 'do dang');
+    const db = open(legacy);
+    try {
+      assert.equal(migrate(db, legacy).migrated, true);
+      assert.equal(fs.existsSync(stalePartial), false);
+      const files = fs.readdirSync(legacy.backupDir);
+      assert.equal(files.length, 1);
+      assert.match(files[0], /^giapha-truoc-nhieu-gia-dinh-.*\.db$/);
+    } finally {
+      db.close();
+    }
+  });
+
+  test('không xoá được bản sao cũ thì vẫn migrate, chỉ ghi lại', () => {
+    const legacy = buildLegacyDb(tempDir());
+    fs.mkdirSync(legacy.backupDir, { recursive: true });
+    // "Bản sao cũ" là thư mục: unlink không xoá được trên mọi hệ điều hành
+    for (let i = 1; i <= 5; i++) {
+      fs.mkdirSync(path.join(legacy.backupDir, `${PRE_MIGRATION_BACKUP_PREFIX}2020-01-0${i}T00-00-00-000Z.db`));
+    }
+    const db = open(legacy);
+    try {
+      const logs: string[] = [];
+      const result = migrate(db, legacy, m => logs.push(m));
+      assert.equal(result.migrated, true);
+      assert.ok(fs.existsSync(result.backupPath as string));
+      assert.ok(logs.some(l => l.includes('Không xoá được bản sao cũ') && l.includes('2020-01-01')), logs.join('\n'));
+    } finally {
+      db.close();
+    }
+  });
+});
+
 describe('trigger chặn ghi xuyên gia đình', () => {
   const legacy = buildLegacyDb(tempDir());
   const db = open(legacy);
@@ -382,6 +420,20 @@ describe('trigger chặn ghi xuyên gia đình', () => {
     db.prepare(`UPDATE posts SET content = 'sửa' WHERE id = 'p-ok'`).run();
     db.prepare(`UPDATE family_nodes SET pos_x = 5 WHERE id = 'n_con'`).run();
   });
+
+  test('dòng cũ trỏ tới người đã bị tách vẫn sửa được khi không đổi người', () => {
+    // Route thường SET đủ mọi cột, kể cả cột người, với đúng giá trị cũ
+    db.prepare(`UPDATE events SET title = 'Đổi tên', user_id = 'la1', created_by = 'admin1' WHERE id = 'e4'`).run();
+    db.prepare(`UPDATE branches SET name = 'Đổi tên', root_user_id = 'la1', created_by = 'la1' WHERE id = 'b2'`).run();
+    db.prepare(`UPDATE posts SET content = 'Đổi nội dung', author_id = 'la1' WHERE id = 'p2'`).run();
+    db.prepare(`UPDATE albums SET title = 'Đổi tên', owner_id = 'la1' WHERE id = 'a2'`).run();
+    db.prepare(`UPDATE family_nodes SET generation = 3, parent_node_id = parent_node_id, spouse_node_id = spouse_node_id WHERE id = 'n_node_con'`).run();
+    db.prepare(`UPDATE tree_shares SET title = 'Đổi tên', branch_id = 'b1' WHERE id = 's1'`).run();
+    assert.equal(scalar(db, `SELECT title AS v FROM events WHERE id = 'e4'`), 'Đổi tên');
+  });
+
+  blocked('đổi nhánh của link chia sẻ sang nhánh của gia đình khác', `UPDATE tree_shares SET branch_id = 'bb' WHERE id = 's1'`);
+  blocked('đổi người của sự kiện cũ sang một người ngoài khác', `UPDATE events SET user_id = 'la2' WHERE id = 'e4'`);
 
   for (const table of ['posts', 'albums', 'events', 'conversations', 'branches', 'invite_tokens', 'tree_shares', 'notifications']) {
     blocked(`đổi family_id của ${table}`, `UPDATE ${table} SET family_id = 'fam-b'`);

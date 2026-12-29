@@ -176,9 +176,13 @@ function seed(db: Db, options: SeedOptions): void {
   event.run('e1', 'Giỗ tổ', '2026-03-10', null, null, 'family', null, 'admin1');
   event.run('e2', 'Sinh nhật con', '2026-05-01', null, null, 'personal', 'con', 'admin1');
   event.run('e3', 'Sự kiện người lạ', '2026-06-01', '2026-06-02', null, 'family', null, 'la1');
+  // Sự kiện gắn với người sẽ bị tách: sau migration vẫn phải sửa được (trigger không chặn dòng cũ)
+  event.run('e4', 'Sinh nhật người lạ', '2026-07-01', null, null, 'personal', 'la1', 'admin1');
 
   db.prepare('INSERT INTO branches (id, name, description, root_user_id, created_by) VALUES (?, ?, ?, ?, ?)')
     .run('b1', 'Nhánh anh Con', null, 'con', 'admin1');
+  db.prepare('INSERT INTO branches (id, name, description, root_user_id, created_by) VALUES (?, ?, ?, ?, ?)')
+    .run('b2', 'Nhánh người lạ tự tạo', null, 'la1', 'la1');
 
   const share = db.prepare(
     'INSERT INTO tree_shares (id, token, created_by, branch_id, title, status, scope) VALUES (?, ?, ?, ?, ?, ?, ?)'
