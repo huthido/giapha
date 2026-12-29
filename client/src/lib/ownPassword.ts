@@ -30,3 +30,21 @@ export const ownPasswordReady = (input: OwnPasswordInput): boolean =>
 /** Thân yêu cầu gửi kèm khi server đã đòi đặt mật khẩu mới. */
 export const ownPasswordBody = (input: OwnPasswordInput): { current_password: string; new_password: string } =>
   ({ current_password: input.current, new_password: input.next });
+
+// ── Đã gửi mật khẩu mới nhưng không nhận được phản hồi ───────────────────────────────────────
+// Mất mạng, quá giờ hay 5xx sau khi gửi: server có thể đã đổi mật khẩu và thu hồi phiên này. Lần
+// gọi kế tiếp sẽ đưa người dùng về màn hình đăng nhập, nơi họ dễ gõ mật khẩu cũ mà không hiểu vì
+// sao sai. Ghi lại MỘT CỜ (không lưu mật khẩu) để màn hình đăng nhập nhắc cho tới khi họ đăng
+// nhập được; toast tự tắt sau vài giây nên không đủ.
+
+const MAYBE_CHANGED_KEY = 'giapha_password_maybe_changed';
+
+export const PASSWORD_MAYBE_CHANGED_NOTICE =
+  'Bạn vừa đặt mật khẩu mới khi vào hoặc tạo một gia đình, nhưng máy chủ chưa kịp trả lời nên chưa rõ mật khẩu đã được đổi hay chưa. '
+  + 'Hãy thử đăng nhập bằng mật khẩu mới vừa đặt; nếu không được thì dùng mật khẩu cũ.';
+
+/** sessionStorage: chỉ của tab này, mất khi đóng tab. */
+export const rememberPasswordMaybeChanged = (): void => sessionStorage.setItem(MAYBE_CHANGED_KEY, '1');
+export const passwordMaybeChanged = (): boolean => sessionStorage.getItem(MAYBE_CHANGED_KEY) === '1';
+/** Gọi khi đã rõ kết quả: đăng nhập được, hoặc phiên đang dùng vừa vào / tạo gia đình thành công. */
+export const forgetPasswordMaybeChanged = (): void => sessionStorage.removeItem(MAYBE_CHANGED_KEY);

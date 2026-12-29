@@ -12,7 +12,10 @@ import { ThemeToggle } from '../components/ui/ThemeToggle';
 import { Avatar } from '../components/ui/Avatar';
 import { formatDate } from '../lib/utils';
 import { OwnPasswordField } from '../components/auth/OwnPasswordField';
-import { needsOwnPassword, ownPasswordBody, ownPasswordReady, EMPTY_OWN_PASSWORD } from '../lib/ownPassword';
+import {
+  needsOwnPassword, ownPasswordBody, ownPasswordReady, EMPTY_OWN_PASSWORD,
+  rememberPasswordMaybeChanged, passwordMaybeChanged, PASSWORD_MAYBE_CHANGED_NOTICE,
+} from '../lib/ownPassword';
 import type { OwnPasswordState } from '../lib/ownPassword';
 
 const SERVER = import.meta.env.VITE_SERVER_URL ?? 'http://localhost:5109';
@@ -192,6 +195,8 @@ export function Join() {
       // Chỉ khi server TỪ CHỐI (4xx) mới chắc là chưa nhận. Mất mạng, quá giờ, phản hồi không đọc
       // được, hay lỗi 5xx (proxy / máy chủ hỏng sau khi đã ghi xong) thì không biết đã nhận hay chưa.
       const refused = err instanceof ApiError && err.status >= 400 && err.status < 500;
+      // Để lại cờ cho màn hình đăng nhập nhắc lại (toast tự tắt sau vài giây), xem lib/ownPassword
+      if (sentPassword && !refused) rememberPasswordMaybeChanged();
       showToast(refused
         ? `Chưa nhận được lời mời: ${reason}`
         : sentPassword
@@ -396,6 +401,12 @@ export function Join() {
               {oauthNotice && (
                 <div role="alert" className="mb-5 px-4 py-3 rounded-xl text-sm bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200">
                   {oauthNotice}
+                </div>
+              )}
+              {/* Bị đăng xuất ngay sau khi gửi mật khẩu mới mà không nhận được phản hồi */}
+              {passwordMaybeChanged() && (
+                <div role="alert" className="mb-5 px-4 py-3 rounded-xl text-sm bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200">
+                  {PASSWORD_MAYBE_CHANGED_NOTICE}
                 </div>
               )}
 

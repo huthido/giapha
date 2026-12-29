@@ -27,9 +27,9 @@ export function OwnPasswordField({ id, value, onChange, disabled }: Props) {
         Mật khẩu của tài khoản này từng do người khác đặt hộ (quản trị viên hoặc người tạo hồ sơ), nên có
         thể họ vẫn biết mật khẩu. Vì vậy mỗi lần vào hoặc tạo một gia đình, bạn cần đặt mật khẩu mới chỉ
         mình bạn biết. Mật khẩu cũ sẽ không dùng được nữa và mọi thiết bị khác đang đăng nhập tài khoản
-        này sẽ bị đăng xuất. Nếu bạn không biết mật khẩu hiện tại: khi tài khoản đang ở đúng một gia đình,
-        quản trị viên của gia đình đó đặt lại được cho bạn; các trường hợp khác (chưa ở gia đình nào, hoặc
-        đang ở từ hai gia đình) chưa có ai đặt lại hộ được, hãy liên hệ người quản lý máy chủ.
+        này sẽ bị đăng xuất. Nếu bạn không biết mật khẩu hiện tại: một quản trị viên KHÁC của gia đình bạn
+        đang ở đặt lại được cho bạn, với điều kiện tài khoản của bạn ở đúng một gia đình và không phải
+        quản trị máy chủ. Các trường hợp còn lại chưa có ai đặt lại hộ được, hãy liên hệ người quản lý máy chủ.
       </div>
       <div>
         <label htmlFor={`${id}-current`} className={labelClass}>Mật khẩu hiện tại</label>

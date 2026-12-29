@@ -10,6 +10,7 @@ import { ThemeToggle } from '../components/ui/ThemeToggle';
 import { OAuthButtons } from '../components/auth/OAuthButtons';
 import { takePendingInvite } from '../lib/pendingInvite';
 import { EMAIL_IN_USE, emailInUseMessage } from '../lib/oauthErrors';
+import { passwordMaybeChanged, PASSWORD_MAYBE_CHANGED_NOTICE } from '../lib/ownPassword';
 import type { OAuthNoticeState } from '../lib/oauthErrors';
 import { useSearchParams } from 'react-router-dom';
 
@@ -56,7 +57,7 @@ export function Login() {
     setLoading(true);
     try {
       const { token, user } = await api.post<{ token: string; user: User }>('/auth/login', { email, password });
-      login(token, user);
+      login(token, user); // cũng xoá cờ của lời nhắc mật khẩu bên dưới
       navigate('/');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Đăng nhập không thành công, hãy thử lại', 'error');
@@ -80,6 +81,13 @@ export function Login() {
         {emailInUseNotice && (
           <div role="alert" className="mb-5 px-4 py-3 rounded-xl text-sm bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200">
             {emailInUseNotice}
+          </div>
+        )}
+        {/* Bị đưa về đây ngay sau khi gửi mật khẩu mới (vào / tạo gia đình) mà không nhận được
+            phản hồi: nhắc dùng mật khẩu nào, cho tới khi đăng nhập được (xem lib/ownPassword) */}
+        {passwordMaybeChanged() && (
+          <div role="alert" className="mb-5 px-4 py-3 rounded-xl text-sm bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200">
+            {PASSWORD_MAYBE_CHANGED_NOTICE}
           </div>
         )}
 

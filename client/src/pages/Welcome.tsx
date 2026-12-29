@@ -5,7 +5,7 @@ import { GitBranch, Home, LogOut, Plus, Shield, Link2, Check } from 'lucide-reac
 import { useAuth } from '../contexts/AuthContext';
 import { ThemeToggle } from '../components/ui/ThemeToggle';
 import { OwnPasswordField } from '../components/auth/OwnPasswordField';
-import { needsOwnPassword, ownPasswordReady, EMPTY_OWN_PASSWORD } from '../lib/ownPassword';
+import { needsOwnPassword, ownPasswordReady, rememberPasswordMaybeChanged, EMPTY_OWN_PASSWORD } from '../lib/ownPassword';
 import { ApiError } from '../lib/api';
 import { useToast } from '../components/ui/Toast';
 
@@ -94,8 +94,10 @@ export function Welcome() {
       } else if (sentPassword && !refused) {
         // Mất mạng, quá giờ, 5xx sau khi đã gửi mật khẩu mới: server có thể đã tạo gia đình VÀ
         // đổi mật khẩu, khi đó phiên này hết hiệu lực và lần bấm tiếp theo đưa về trang đăng
-        // nhập. Phải nói trước là dùng mật khẩu nào — bằng toast, vì nó còn đó sau khi chuyển trang.
+        // nhập. Phải nói trước là dùng mật khẩu nào, và để lại cờ cho trang đăng nhập nhắc lại:
+        // lỗi trên trang này bị xoá ở lần bấm kế tiếp, còn toast tự tắt sau vài giây.
         console.error('[welcome] Chưa rõ gia đình đã được tạo và mật khẩu đã được đổi hay chưa', err);
+        rememberPasswordMaybeChanged();
         const unknown = `Chưa rõ gia đình đã được tạo hay chưa (${reason}). Hãy thử lại; nếu bị đưa về trang đăng nhập thì mật khẩu đã được đổi: hãy đăng nhập bằng mật khẩu mới vừa đặt.`;
         setError(unknown);
         showToast(unknown, 'error');

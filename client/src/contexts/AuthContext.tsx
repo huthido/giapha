@@ -2,7 +2,7 @@ import { createContext, useContext, useState, useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import type { FamilySummary, User } from '../types';
 import { api, FAMILY_REQUIRED_EVENT, SESSION_EXPIRED_EVENT, SESSION_LOAD_TIMEOUT_MS, timeoutSignal } from '../lib/api';
-import { ownPasswordBody } from '../lib/ownPassword';
+import { forgetPasswordMaybeChanged, ownPasswordBody } from '../lib/ownPassword';
 import type { OwnPasswordInput } from '../lib/ownPassword';
 
 /** Phần thông tin gia đình server trả kèm token mới (đổi gia đình, tạo gia đình, nhận lời mời). */
@@ -190,6 +190,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const login = (t: string, u: User) => {
+    // Vừa đăng nhập được (hoặc phiên vừa nhận token mới): lời nhắc "chưa rõ mật khẩu đã đổi hay
+    // chưa" ở màn hình đăng nhập hết việc
+    forgetPasswordMaybeChanged();
     localStorage.setItem('giapha_token', t);
     setToken(t);
     setUser(u);
@@ -218,6 +221,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const adoptFamilySession = (session: FamilySession, path = '/') => {
+    // Phiên này vừa được server cấp token mới: không còn gì "chưa rõ" về mật khẩu của nó
+    forgetPasswordMaybeChanged();
     localStorage.setItem('giapha_token', session.token);
     window.location.assign(path);
   };
