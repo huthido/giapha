@@ -42,7 +42,7 @@ export function Join() {
   const [preview, setPreview] = useState<InvitePreview | null>(null);
   // retryable: chưa TẢI được lời mời (mất mạng, máy chủ lỗi, quá giờ) — lời mời có thể vẫn còn
   // hiệu lực nên cho thử lại; không retryable: server đã trả lời dứt khoát là lời mời không dùng được.
-  const [previewFailure, setPreviewFailure] = useState<{ message: string; retryable: boolean } | null>(
+  const [previewFailure, setPreviewFailure] = useState<{ message: string; retryable: boolean; title?: string } | null>(
     () => token ? null : { message: 'Link mời không hợp lệ', retryable: false },
   );
   const [previewLoading, setPreviewLoading] = useState(() => !!token);
@@ -62,6 +62,9 @@ export function Join() {
   useEffect(() => {
     if (!token) return;
     let stale = false;
+    // Đọc NGAY lúc này: nếu token đã hết hạn thì /auth/me (chạy song song) sẽ xoá nó khỏi
+    // localStorage, và tới lúc preview trả lời ta không còn biết người này từng đăng nhập.
+    const hadToken = !!localStorage.getItem('giapha_token');
     // Đã nhận được token gia đình và đang rời trang: giữ vòng quay, không vẽ gì khác trong lúc chờ
     let redirecting = false;
     // Có giới hạn chờ: máy chủ treo thì thành lỗi thử lại được, không quay mãi
@@ -78,7 +81,7 @@ export function Join() {
         // không về tới trình duyệt (rồi họ tải lại trang, hoặc được trang đăng nhập Google/Facebook
         // đưa về đây). Hỏi lại server: nó chỉ trả token cho đúng người đã nhận và còn là thành
         // viên, không ghi gì thêm; ai khác thì vẫn bị từ chối và trang báo lỗi như thường.
-        if (err instanceof ApiError && err.status === 410 && localStorage.getItem('giapha_token')) {
+        if (err instanceof ApiError && err.status === 410 && hadToken) {
           const retry = timeoutSignal(SESSION_LOAD_TIMEOUT_MS);
           try {
             const joined = await api.post<FamilySession>(`/invites/accept/${token}`, undefined, retry.signal);
@@ -96,7 +99,8 @@ export function Join() {
             if (again instanceof ApiError && again.status === 401) {
               if (!stale) {
                 setPreviewFailure({
-                  message: 'Lời mời này đã được dùng. Phiên đăng nhập của bạn đã hết hạn nên chưa kiểm tra được có phải chính bạn đã nhận nó hay không: hãy đăng nhập lại rồi mở lại link mời.',
+                  title: 'Phiên đăng nhập đã hết hạn',
+                  message: 'Lời mời này đã được dùng, nhưng chưa kiểm tra được có phải chính bạn đã nhận nó hay không. Hãy đăng nhập lại rồi mở lại link mời.',
                   retryable: false,
                 });
               }
@@ -261,7 +265,7 @@ export function Join() {
         <div role="alert" className="bg-white dark:bg-gray-900 rounded-3xl shadow-xl w-full max-w-sm p-8 text-center border border-gray-100 dark:border-gray-800">
           <AlertCircle size={40} className="text-red-400 mx-auto mb-4" />
           <h2 className="text-lg font-bold text-gray-800 dark:text-gray-100 mb-2">
-            {retryable ? 'Chưa tải được lời mời' : 'Lời mời không hợp lệ'}
+            {previewFailure?.title ?? (retryable ? 'Chưa tải được lời mời' : 'Lời mời không hợp lệ')}
           </h2>
           <p className="text-gray-500 dark:text-gray-400 text-sm mb-6">{previewFailure?.message ?? 'Lỗi tải lời mời'}</p>
           {/* Người vừa bị từ chối đăng nhập Google/Facebook rồi quay về đây: lời mời hỏng không được
