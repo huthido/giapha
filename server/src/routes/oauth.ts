@@ -122,6 +122,18 @@ function oauthFail(_req: Request, res: Response) {
   res.redirect(`${CLIENT_ORIGIN}/login?error=oauth_failed`);
 }
 
+// Lỗi trong lúc xử lý (đổi mã lấy token hỏng, nhà cung cấp trả lỗi, tạo/tìm tài khoản ném lỗi):
+// passport gọi next(err) chứ không dùng failureRedirect. Trình duyệt lúc này đang điều hướng cả
+// trang, nên nếu để trình xử lý lỗi chung trả JSON thì người dùng kẹt ở một trang chỉ có chữ.
+// Ghi log rồi đưa về trang đăng nhập như các lần đăng nhập không thành khác.
+// Gắn làm handler CUỐI của từng route OAuth, không dùng router.use: router này mount chung đường
+// dẫn /api/auth với các route JSON, lỗi của chúng không được biến thành chuyển hướng.
+function oauthError(err: unknown, req: Request, res: Response, next: NextFunction) {
+  if (res.headersSent) { next(err); return; }
+  console.error(`[oauth] Đăng nhập qua mạng xã hội gặp lỗi (${req.method} ${req.path})`, err);
+  oauthFail(req, res);
+}
+
 const notConfigured = (name: string) =>
   (_req: Request, res: Response) =>
     res.status(503).json({ error: `${name} OAuth chưa được cấu hình` });
@@ -133,12 +145,14 @@ const router = Router();
 // Google
 if (GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET) {
   router.get('/google',
-    passport.authenticate('google', { scope: ['profile', 'email'] })
+    passport.authenticate('google', { scope: ['profile', 'email'] }),
+    oauthError
   );
   router.get('/google/callback',
-    (req, res, next) =>
+    (req: Request, res: Response, next: NextFunction) =>
       passport.authenticate('google', { failureRedirect: `${CLIENT_ORIGIN}/login?error=oauth_failed` })(req, res, next),
-    oauthSuccess
+    oauthSuccess,
+    oauthError
   );
 } else {
   router.get('/google', notConfigured('Google'));
@@ -148,12 +162,14 @@ if (GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET) {
 // Facebook
 if (FACEBOOK_APP_ID && FACEBOOK_APP_SECRET) {
   router.get('/facebook',
-    passport.authenticate('facebook', { scope: ['email'] })
+    passport.authenticate('facebook', { scope: ['email'] }),
+    oauthError
   );
   router.get('/facebook/callback',
-    (req, res, next) =>
+    (req: Request, res: Response, next: NextFunction) =>
       passport.authenticate('facebook', { failureRedirect: `${CLIENT_ORIGIN}/login?error=oauth_failed` })(req, res, next),
-    oauthSuccess
+    oauthSuccess,
+    oauthError
   );
 } else {
   router.get('/facebook', notConfigured('Facebook'));

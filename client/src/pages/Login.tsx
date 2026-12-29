@@ -21,8 +21,8 @@ export function Login() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
 
-  // Đăng nhập Google/Facebook hỏng (người dùng từ chối, nhà cung cấp lỗi): máy chủ đưa thẳng về
-  // đây kèm ?error=oauth_failed. Báo một lần rồi bỏ tham số khỏi địa chỉ để tải lại không báo nữa.
+  // Đăng nhập Google/Facebook không thành (người dùng từ chối, hoặc máy chủ gặp lỗi khi xử lý kết
+  // quả trả về — xem routes/oauth.ts): máy chủ đưa thẳng về đây kèm ?error=oauth_failed. Báo một lần rồi bỏ tham số khỏi địa chỉ để tải lại không báo nữa.
   // Nếu lần đăng nhập đó xuất phát từ một lời mời thì đưa về lại trang lời mời để thử lại; mã mời
   // tạm lấy ra là xoá, không để lại cho người đăng nhập sau trên cùng máy.
   const oauthFailed = searchParams.get('error') === 'oauth_failed';
