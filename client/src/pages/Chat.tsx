@@ -26,20 +26,24 @@ export function Chat() {
   const { user } = useAuth();
   const { showToast } = useToast();
   const myId = user?.id;
+  const retry = () => { setRetrying(true); setReloadKey(k => k + 1); };
   const [convError, setConvError] = useState('');
   const [usersError, setUsersError] = useState('');
+  const [retrying, setRetrying] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
-    api.get<Conversation[]>('/conversations')
+    const conversationsDone = api.get<Conversation[]>('/conversations')
       .then(cs => { if (!cancelled) { setConversations(cs); setConvError(''); } })
       // Nằm lại trong cột hội thoại thay cho câu "Chưa có cuộc trò chuyện"
       .catch((err: unknown) => { if (!cancelled) setConvError(`Không tải được tin nhắn: ${(err as Error).message}`); });
-    api.get<User[]>('/users')
+    const usersDone = api.get<User[]>('/users')
       .then(us => { if (!cancelled) { setUsers(us.filter(u => u.id !== myId)); setUsersError(''); } })
       // Danh sách này chỉ dùng cho hộp "Tin nhắn mới": lỗi hiện ngay trong hộp đó, không gộp vào lỗi tin nhắn
       .catch((err: unknown) => { if (!cancelled) setUsersError(`Không tải được danh sách thành viên: ${(err as Error).message}`); });
+    // Cả hai đã xong (mỗi cái tự xử lý lỗi ở trên) thì nút "Thử lại" hết trạng thái đang chạy
+    void Promise.all([conversationsDone, usersDone]).then(() => { if (!cancelled) setRetrying(false); });
     return () => { cancelled = true; };
   }, [myId, reloadKey]);
 
@@ -112,7 +116,8 @@ export function Chat() {
             loadError={convError}
             // Giữ lỗi trên màn hình cho tới khi tải lại xong: xoá trước thì trong lúc chờ lại hiện
             // "Chưa có cuộc trò chuyện"
-            onRetry={() => setReloadKey(k => k + 1)}
+            onRetry={retry}
+            retrying={retrying}
           />
         </div>
         <div className={`flex-1 min-w-0 bg-gray-50 dark:bg-gray-950 ${activeConv ? 'block' : 'hidden md:block'}`}>
@@ -150,7 +155,7 @@ export function Chat() {
               placeholder="Tên nhóm..." className={inputClass} />
           )}
           <div className="max-h-52 overflow-y-auto border border-gray-200 dark:border-gray-700 rounded-xl divide-y divide-gray-50 dark:divide-gray-800">
-            {usersError && <LoadError compact message={usersError} onRetry={() => setReloadKey(k => k + 1)} />}
+            {usersError && <LoadError compact message={usersError} onRetry={retry} retrying={retrying} />}
             {users.map(u => (
               <div key={u.id} onClick={() => setSelectedUsers(prev => {
                 if (prev.includes(u.id)) return prev.filter(id => id !== u.id);

@@ -6,6 +6,7 @@ import { api } from '../../lib/api';
 import type { Branch, FamilyNode } from '../../types';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../ui/Toast';
+import { LoadError } from '../ui/LoadError';
 
 interface BranchManagerProps {
   open: boolean;
@@ -13,9 +14,13 @@ interface BranchManagerProps {
   nodes: FamilyNode[];
   branches: Branch[];
   onChanged: (branches: Branch[]) => void;
+  /** Lỗi tải danh sách nhánh; có thì hiện thay cho câu "Chưa có nhánh nào" */
+  loadError?: string;
+  loadRetrying?: boolean;
+  onRetry?: () => void | Promise<unknown>;
 }
 
-export function BranchManager({ open, onClose, nodes, branches, onChanged }: BranchManagerProps) {
+export function BranchManager({ open, onClose, nodes, branches, onChanged, loadError, loadRetrying, onRetry }: BranchManagerProps) {
   const { user } = useAuth();
   const { showToast } = useToast();
   const [creating, setCreating] = useState(false);
@@ -54,7 +59,9 @@ export function BranchManager({ open, onClose, nodes, branches, onChanged }: Bra
       <div className="space-y-4">
 
         {/* Danh sách nhánh */}
-        {branches.length === 0 && !creating ? (
+        {/* Chưa tải được danh sách thì không được nói "chưa có nhánh nào": nhánh có thể đã có sẵn */}
+        {loadError && <LoadError compact message={loadError} onRetry={onRetry} retrying={loadRetrying} />}
+        {loadError && branches.length === 0 ? null : branches.length === 0 && !creating ? (
           <div className="text-center py-8 text-gray-400 dark:text-gray-500 text-sm">
             <GitFork size={32} className="mx-auto mb-2 opacity-30" />
             Chưa có nhánh nào. Tạo nhánh để xem một phần cây theo dòng họ.

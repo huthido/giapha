@@ -15,9 +15,10 @@ interface ConversationListProps {
   /** Lỗi tải danh sách; có thì hiện thay cho câu "Chưa có cuộc trò chuyện" */
   loadError?: string;
   onRetry?: () => void;
+  retrying?: boolean;
 }
 
-export function ConversationList({ conversations, activeId, onSelect, onNew, loadError, onRetry }: ConversationListProps) {
+export function ConversationList({ conversations, activeId, onSelect, onNew, loadError, onRetry, retrying }: ConversationListProps) {
   const [search, setSearch] = useState('');
   const { onlineUsers } = useSocket();
   const { user } = useAuth();
@@ -49,7 +50,7 @@ export function ConversationList({ conversations, activeId, onSelect, onNew, loa
       <div className="flex-1 overflow-y-auto">
         {/* Lỗi nằm phía trên, không thay cho danh sách: hội thoại đến sau đó (tạo mới, tin nhắn
             qua socket) vẫn phải hiện. Câu "Chưa có cuộc trò chuyện" thì chỉ hiện khi không có lỗi. */}
-        {loadError && <LoadError compact message={loadError} onRetry={onRetry} />}
+        {loadError && <LoadError compact message={loadError} onRetry={onRetry} retrying={retrying} />}
         {filtered.length === 0 ? (
           !loadError && <div className="text-center py-8 text-gray-400 dark:text-gray-500 text-sm">Chưa có cuộc trò chuyện</div>
         ) : (

@@ -9,13 +9,16 @@ import { BranchManager } from '../components/family-tree/BranchManager';
 import { RelationFinder } from '../components/family-tree/RelationFinder';
 import { InviteModal } from '../components/family-tree/InviteModal';
 import { ShareModal } from '../components/family-tree/ShareModal';
-import { api } from '../lib/api';
+import { api, timeoutSignal } from '../lib/api';
 import { filterSubtree } from '../lib/familyLayout';
 import { formatYear } from '../lib/utils';
 import { useSocket } from '../contexts/SocketContext';
 import { useToast } from '../components/ui/Toast';
 import { LoadError } from '../components/ui/LoadError';
 import type { FamilyNode, Relationship, Branch } from '../types';
+
+/** Giới hạn chờ danh sách nhánh. */
+const BRANCHES_TIMEOUT_MS = 15_000;
 
 export function FamilyTree() {
   const [nodes, setNodes] = useState<FamilyNode[]>([]);
@@ -45,20 +48,31 @@ export function FamilyTree() {
   // kèm nút thử lại. Cách cũ (báo bằng toast tuỳ theo cây tải được hay không) phụ thuộc thứ tự
   // hai yêu cầu về trước sau, nên có những thứ tự làm lỗi bị bỏ qua và ô chọn nhánh nằm trống.
   const [branchesError, setBranchesError] = useState('');
+  const [branchesLoading, setBranchesLoading] = useState(false);
   const branchesLoadedRef = useRef(false);
   const branchesLoadingRef = useRef(false);
 
   const loadBranches = useCallback(async () => {
     if (branchesLoadingRef.current) return;
     branchesLoadingRef.current = true;
+    setBranchesLoading(true);
+    // Có giới hạn chờ: yêu cầu treo mà không có giới hạn thì cờ "đang tải" không bao giờ nhả,
+    // các lần thử lại sau đó đều bị bỏ qua
+    const { signal, cancel } = timeoutSignal(BRANCHES_TIMEOUT_MS);
     try {
-      setBranches(await api.get<Branch[]>('/branches'));
+      setBranches(await api.get<Branch[]>('/branches', signal));
       branchesLoadedRef.current = true;
       setBranchesError('');
     } catch (err) {
-      setBranchesError(`Không tải được danh sách nhánh: ${(err as Error).message}`);
+      const reason = err instanceof DOMException && err.name === 'AbortError'
+        ? 'máy chủ phản hồi quá chậm'
+        : (err as Error).message;
+      setBranchesError(`Không tải được danh sách nhánh: ${reason}`);
+    } finally {
+      cancel();
     }
     branchesLoadingRef.current = false;
+    setBranchesLoading(false);
   }, []);
 
   const loadTree = useCallback(async () => {
@@ -279,7 +293,10 @@ export function FamilyTree() {
         {branchesError && !treeError && (
           <div role="alert" className="flex items-center gap-3 px-4 sm:px-6 py-2 text-sm text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/40 border-b border-red-100 dark:border-red-900/60">
             <span className="flex-1 min-w-0">{branchesError}</span>
-            <button type="button" onClick={loadBranches} className="flex-shrink-0 underline hover:no-underline">Thử lại</button>
+            <button type="button" onClick={loadBranches} disabled={branchesLoading}
+              className="flex-shrink-0 underline hover:no-underline disabled:no-underline disabled:opacity-60">
+              {branchesLoading ? 'Đang thử lại…' : 'Thử lại'}
+            </button>
           </div>
         )}
 
@@ -340,7 +357,16 @@ export function FamilyTree() {
         onClose={() => setShowBranchManager(false)}
         nodes={nodes}
         branches={branches}
-        onChanged={bs => { setBranches(bs); if (activeBranchId && !bs.find(b => b.id === activeBranchId)) setActiveBranchId(''); }}
+        onChanged={bs => {
+          setBranches(bs);
+          if (activeBranchId && !bs.find(b => b.id === activeBranchId)) setActiveBranchId('');
+          // Danh sách chưa tải được mà vẫn tạo/xoá nhánh: `bs` chỉ gồm những gì đang hiện, nên
+          // tải lại để có danh sách đầy đủ (và xoá báo lỗi nếu lần này tải được)
+          if (!branchesLoadedRef.current) void loadBranches();
+        }}
+        loadError={branchesError}
+        loadRetrying={branchesLoading}
+        onRetry={loadBranches}
       />
     </AppLayout>
   );
