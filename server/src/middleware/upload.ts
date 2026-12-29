@@ -3,6 +3,7 @@ import path from 'path';
 import fs from 'fs';
 import { v4 as uuidv4 } from 'uuid';
 import sharp from 'sharp';
+import { isBadImageError } from '../lib/image-errors';
 import { S3Client, PutObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
 import {
   GARAGE_ENDPOINT, GARAGE_REGION, GARAGE_KEY_ID,
@@ -122,8 +123,7 @@ export async function processImage(tmpPath: string, preset: ImagePreset): Promis
     // Chỉ lỗi GIẢI MÃ ảnh (file hỏng, không đúng định dạng, quá lớn) mới là lỗi của người gửi
     // (400, thông báo dễ hiểu). Mọi lỗi khác (hết bộ nhớ…) là lỗi phía server: ném nguyên để
     // error handler chung ghi log và trả 500.
-    const message = (err as Error)?.message ?? '';
-    if (!BAD_IMAGE.test(message) || SERVER_FAULT.test(message)) throw err;
+    if (!isBadImageError(err)) throw err;
     console.warn('[upload] ảnh không đọc được:', (err as Error).message);
     throw new UserInputError('Có ảnh không đọc được hoặc không đúng định dạng');
   }
@@ -148,16 +148,6 @@ export async function processImage(tmpPath: string, preset: ImagePreset): Promis
   }
   return `/uploads/${key}`;
 }
-
-/**
- * Thông báo của sharp / libvips khi DỮ LIỆU ảnh không giải mã được. libvips ghi tên bộ giải mã ở
- * đầu câu ("pngload: libspng read error", "VipsJpeg: premature end of JPEG image", "webp: unable
- * to parse image"), sharp thêm "Input file has corrupt header" / "contains unsupported image
- * format" — đã chạy thử với PNG, JPEG, WebP bị cắt cụt và bị làm hỏng.
- */
-const BAD_IMAGE = /\b(?:png|jpe?g|webp|gif|heif|tiff|svg)\w*load\w*:|\b(?:VipsJpeg|vipspng|webp|gif|libspng|libpng|nsgif):|Input (?:file|buffer) (?:has corrupt header|contains unsupported image format)|exceeds pixel limit|premature end|corrupt|truncated/i;
-/** Dấu hiệu sự cố phía máy chủ dù câu lỗi có mang tên bộ giải mã: không đổ cho ảnh của người gửi. */
-const SERVER_FAULT = /out of memory|unable to open|permission denied|no such file|too many open files/i;
 
 function removeQuietly(filePath: string): void {
   try {
