@@ -201,6 +201,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const logout = () => {
+    // Tự đăng xuất: lời nhắc "chưa rõ mật khẩu đã đổi hay chưa" chỉ dành cho người bị đưa về trang
+    // đăng nhập vì phiên hết hiệu lực (đường đó đi qua SESSION_EXPIRED_EVENT, không qua đây).
+    // Không xoá thì người đăng nhập sau trên cùng tab cũng thấy nó.
+    forgetPasswordMaybeChanged();
     localStorage.removeItem('giapha_token');
     setToken(null);
     setUser(null);
@@ -216,7 +220,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const expected = localStorage.getItem('giapha_token');
     const fresh = await api.get<User>('/auth/me');
     // Phiên đã đổi trong lúc chờ (đăng xuất, tab khác đăng nhập người khác): không ghi đè
-    if (localStorage.getItem('giapha_token') === expected) setUser(fresh);
+    if (localStorage.getItem('giapha_token') === expected) {
+      setUser(fresh);
+      // Phiên này còn sống, tức yêu cầu "chưa rõ kết quả" trước đó đã không đổi mật khẩu
+      forgetPasswordMaybeChanged();
+    }
     return fresh;
   };
 
