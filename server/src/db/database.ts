@@ -2,7 +2,7 @@ import Database, { Database as DatabaseType } from 'better-sqlite3';
 import path from 'path';
 import fs from 'fs';
 
-const DB_PATH = path.join(process.cwd(), 'data', 'giapha.db');
+export const DB_PATH = path.join(process.cwd(), 'data', 'giapha.db');
 const SCHEMA_PATH = path.join(__dirname, 'schema.sql');
 
 const dataDir = path.dirname(DB_PATH);

@@ -58,6 +58,17 @@ function parseBoolean(name: string, fallback: boolean): boolean {
 }
 export const OAUTH_REAUTH_STRICT = parseBoolean('OAUTH_REAUTH_STRICT', true);
 
+// Sao lưu SQLite hằng ngày vào data/backups/ (xem lib/backup): số bản giữ lại. 0 = tắt.
+function parseBackupKeep(raw: string | undefined): number {
+  if (raw === undefined || raw === '') return 7;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0 || n > 365) {
+    throw new Error(`DB_BACKUP_KEEP phải là số nguyên từ 0 đến 365, nhận được: "${raw}"`);
+  }
+  return n;
+}
+export const DB_BACKUP_KEEP = parseBackupKeep(process.env.DB_BACKUP_KEEP);
+
 // Garage (S3-compatible) — optional; if set, images are stored in Garage instead of local disk
 export const GARAGE_ENDPOINT   = process.env.GARAGE_ENDPOINT   || '';
 export const GARAGE_REGION     = process.env.GARAGE_REGION     || 'garage';

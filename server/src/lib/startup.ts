@@ -9,6 +9,8 @@ import {
   garageEnabled,
 } from '../config';
 import fs from 'fs';
+import { DB_BACKUP_KEEP } from '../config';
+import { BACKUP_DIR, listBackups } from './backup';
 
 const OK  = '✓';
 const ERR = '✗';
@@ -33,6 +35,20 @@ async function checkUploadDir(): Promise<void> {
     line(OK, 'Upload dir', UPLOAD_DIR);
   } catch {
     line(ERR, 'Upload dir', `không ghi được: ${UPLOAD_DIR}`);
+  }
+}
+
+function checkBackups(): void {
+  if (DB_BACKUP_KEEP === 0) {
+    line(NA, 'Sao lưu DB', 'đang tắt (DB_BACKUP_KEEP=0)');
+    return;
+  }
+  try {
+    const names = listBackups();
+    const latest = names.length > 0 ? `bản mới nhất ${names[names.length - 1]}` : 'chưa có bản nào, sẽ tạo ngay';
+    line(OK, 'Sao lưu DB', `${BACKUP_DIR} — ${latest}, giữ ${DB_BACKUP_KEEP} bản`);
+  } catch (e: any) {
+    line(ERR, 'Sao lưu DB', `không đọc được ${BACKUP_DIR}: ${e.message}`);
   }
 }
 
@@ -69,6 +85,7 @@ export async function runStartupChecks(): Promise<void> {
   logConfig();
   await checkDatabase();
   await checkUploadDir();
+  checkBackups();
   await checkGarage();
   console.log('────────────────────────────────────────────\n');
 }

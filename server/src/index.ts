@@ -27,6 +27,7 @@ import { registerChatHandlers } from './socket/chatHandler';
 import { registerCallHandlers } from './socket/callHandler';
 import { onlineUsers } from './socket/presence';
 import { runStartupChecks } from './lib/startup';
+import { startBackupSchedule } from './lib/backup';
 import { UserInputError, onSafe } from './lib/safe';
 
 // Một promise bị reject mà không ai bắt không được phép làm sập cả server
@@ -163,4 +164,5 @@ io.on('connection', (socket) => {
 server.listen(PORT, () => {
   console.log(`\n🌳 GiaPha server  http://localhost:${PORT}`);
   runStartupChecks();
+  startBackupSchedule();
 });
