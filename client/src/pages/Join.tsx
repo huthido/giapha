@@ -91,6 +91,17 @@ export function Join() {
             // Bị từ chối dứt khoát (4xx, trừ 429) là chuyện thường: lời mời đã dùng bởi người khác,
             // đi tiếp xuống dưới để báo đúng lý do của lời mời. Còn lại (mất mạng, quá giờ, 5xx,
             // 429) là CHƯA hỏi được: không được báo dứt khoát "không hợp lệ", cho thử lại.
+            // 401 cũng là chưa hỏi được: phiên đăng nhập đã hết hạn nên server chưa biết đây là ai.
+            // Thử lại không giúp gì (token đã bị bỏ), phải đăng nhập lại rồi mở lại link.
+            if (again instanceof ApiError && again.status === 401) {
+              if (!stale) {
+                setPreviewFailure({
+                  message: 'Lời mời này đã được dùng. Phiên đăng nhập của bạn đã hết hạn nên chưa kiểm tra được có phải chính bạn đã nhận nó hay không: hãy đăng nhập lại rồi mở lại link mời.',
+                  retryable: false,
+                });
+              }
+              return;
+            }
             const refused = again instanceof ApiError && again.status >= 400 && again.status < 500 && again.status !== 429;
             if (!refused) {
               console.error('[join] Chưa hỏi lại được lời mời đã dùng', again);
