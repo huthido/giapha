@@ -8,7 +8,7 @@ import { api } from '../lib/api';
 import type { Post, User } from '../types';
 import { useSocket } from '../contexts/SocketContext';
 import { useAuth } from '../contexts/AuthContext';
-import { useToast } from '../components/ui/Toast';
+import { LoadError } from '../components/ui/LoadError';
 
 export function Feed() {
   const [posts, setPosts] = useState<Post[]>([]);
@@ -16,21 +16,27 @@ export function Feed() {
   const [loading, setLoading] = useState(true);
   const { onlineUsers } = useSocket();
   const { user } = useAuth();
-  const { showToast } = useToast();
+  const [loadError, setLoadError] = useState('');
+  const [reloadKey, setReloadKey] = useState(0);
   const myId = user?.id;
 
   useEffect(() => {
+    let cancelled = false;
     Promise.all([
       api.get<Post[]>('/posts'),
       api.get<User[]>('/users'),
     ]).then(([ps, ms]) => {
+      if (cancelled) return;
       setPosts(ps);
       setMembers(ms.filter(m => m.id !== myId).slice(0, 8));
     }).catch((err: unknown) => {
-      // Không báo thì trang hiện "chưa có bài viết" dù thật ra là chưa tải được
-      showToast(`Không tải được bảng tin: ${(err as Error).message}`, 'error');
-    }).finally(() => setLoading(false));
-  }, [myId, showToast]);
+      // Lỗi nằm lại trên trang thay cho câu "chưa có bài viết": chưa tải được không phải là không có
+      if (!cancelled) setLoadError(`Không tải được bảng tin: ${(err as Error).message}`);
+    }).finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [myId, reloadKey]);
+
+  const retry = () => { setLoading(true); setLoadError(''); setReloadKey(k => k + 1); };
 
   return (
     <AppLayout title="Trang chủ">
@@ -61,6 +67,8 @@ export function Feed() {
               <div key={i} className="bg-white dark:bg-gray-900 rounded-2xl h-48 animate-pulse border border-gray-100 dark:border-gray-800" />
             ))}
           </div>
+        ) : loadError ? (
+          <LoadError message={loadError} onRetry={retry} />
         ) : posts.length === 0 ? (
           <div className="text-center py-16">
             <p className="text-4xl mb-3">🌳</p>

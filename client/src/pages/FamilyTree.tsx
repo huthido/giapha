@@ -14,6 +14,7 @@ import { filterSubtree } from '../lib/familyLayout';
 import { formatYear } from '../lib/utils';
 import { useSocket } from '../contexts/SocketContext';
 import { useToast } from '../components/ui/Toast';
+import { LoadError } from '../components/ui/LoadError';
 import type { FamilyNode, Relationship, Branch } from '../types';
 
 export function FamilyTree() {
@@ -37,6 +38,9 @@ export function FamilyTree() {
   const { socket } = useSocket();
   const { showToast } = useToast();
   const loadingRef = useRef(false);
+  const [treeError, setTreeError] = useState('');
+  // Đã từng tải được cây: lần tải lại hỏng thì cây cũ vẫn hiện, chỉ cần báo bằng toast
+  const hasTreeRef = useRef(false);
 
   /** Trả về false khi tải hỏng (đã tự báo lỗi), để nơi gọi khỏi báo thêm lần nữa. */
   const loadTree = useCallback(async (): Promise<boolean> => {
@@ -46,9 +50,14 @@ export function FamilyTree() {
     try {
       const { nodes: ns, edges: es } = await api.get<{ nodes: FamilyNode[]; edges: Relationship[] }>('/family/tree');
       setNodes(ns); setEdges(es);
+      setTreeError('');
+      hasTreeRef.current = true;
     } catch (err) {
-      // Không báo thì trang hiện cây trống (hoặc cây cũ) như thể đó là dữ liệu thật
-      showToast(`Không tải được cây gia phả: ${(err as Error).message}`, 'error');
+      const message = `Không tải được cây gia phả: ${(err as Error).message}`;
+      // Chưa có cây nào để hiện: lỗi nằm lại trên trang thay cho câu "Cây gia phả trống".
+      // Đang hiện cây cũ: giữ cây, báo bằng toast là dữ liệu chưa được làm mới.
+      if (hasTreeRef.current) showToast(message, 'error');
+      else setTreeError(message);
       ok = false;
     }
     loadingRef.current = false;
@@ -262,6 +271,10 @@ export function FamilyTree() {
                 <div className="w-12 h-12 border-4 border-amber-400 border-t-transparent rounded-full animate-spin mx-auto mb-3" />
                 <p className="text-gray-400 dark:text-gray-500 text-sm">Đang tải cây gia phả...</p>
               </div>
+            </div>
+          ) : treeError && nodes.length === 0 ? (
+            <div className="flex items-center justify-center h-full">
+              <LoadError message={treeError} onRetry={() => { setTreeError(''); setLoading(true); loadTree(); }} />
             </div>
           ) : visibleNodes.length === 0 && nodes.length === 0 ? (
             <div className="flex items-center justify-center h-full">

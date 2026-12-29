@@ -10,12 +10,19 @@ import { api } from '../lib/api';
 import type { Album, Photo } from '../types';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../components/ui/Toast';
+import { LoadError } from '../components/ui/LoadError';
 
 export function Albums() {
   const [albums, setAlbums] = useState<Album[]>([]);
   const [loading, setLoading] = useState(true);
+  const [albumsError, setAlbumsError] = useState('');
+  const [reloadKey, setReloadKey] = useState(0);
   const [selectedAlbum, setSelectedAlbum] = useState<Album | null>(null);
   const [photos, setPhotos] = useState<Photo[]>([]);
+  const [photosLoading, setPhotosLoading] = useState(false);
+  const [photosError, setPhotosError] = useState('');
+  // Số thứ tự lần tải ảnh: mở album khác khi lần trước chưa về thì bỏ kết quả của lần trước
+  const photosRequest = useRef(0);
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [newTitle, setNewTitle] = useState('');
@@ -28,19 +35,27 @@ export function Albums() {
 
   useEffect(() => {
     api.get<Album[]>('/albums').then(setAlbums)
-      .catch((err: unknown) => showToast(`Không tải được album: ${(err as Error).message}`, 'error'))
+      .catch((err: unknown) => setAlbumsError(`Không tải được album: ${(err as Error).message}`))
       .finally(() => setLoading(false));
-  }, [showToast]);
+  }, [reloadKey]);
+
+  const retryAlbums = () => { setLoading(true); setAlbumsError(''); setReloadKey(k => k + 1); };
 
   const loadPhotos = async (album: Album) => {
+    const request = ++photosRequest.current;
     setSelectedAlbum(album);
-    // Bỏ ảnh của album mở trước đó, không để chúng hiện dưới tên album này trong lúc chờ
-    setPhotos([]);
+    // Bỏ ảnh của album mở trước đó, không để chúng hiện dưới tên album này trong lúc chờ.
+    // "Album trống" chỉ được hiện khi đã tải xong và thật sự không có ảnh.
+    setPhotos([]); setPhotosError(''); setPhotosLoading(true);
     try {
-      setPhotos(await api.get<Photo[]>(`/albums/${album.id}/photos`));
+      const loaded = await api.get<Photo[]>(`/albums/${album.id}/photos`);
+      if (request !== photosRequest.current) return;
+      setPhotos(loaded);
     } catch (err) {
-      showToast(`Không tải được ảnh: ${(err as Error).message}`, 'error');
+      if (request !== photosRequest.current) return;
+      setPhotosError(`Không tải được ảnh: ${(err as Error).message}`);
     }
+    setPhotosLoading(false);
   };
 
   const createAlbum = async () => {
@@ -97,7 +112,8 @@ export function Albums() {
               className="flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200">
               <ChevronLeft size={16} /> Tất cả album
             </button>
-            <button onClick={() => fileRef.current?.click()} disabled={uploading}
+            {/* Chưa biết album đang có gì thì chưa cho thêm ảnh, tránh tải trùng ảnh đã có */}
+            <button onClick={() => fileRef.current?.click()} disabled={uploading || photosLoading || !!photosError}
               className="flex items-center gap-2 px-3 py-1.5 bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-white rounded-lg text-sm font-medium transition-colors">
               <Plus size={14} />
               {uploading ? 'Đang tải...' : 'Thêm ảnh'}
@@ -105,7 +121,15 @@ export function Albums() {
             <input ref={fileRef} type="file" multiple accept="image/*" className="hidden" onChange={uploadPhotos} />
           </div>
 
-          {photos.length === 0 ? (
+          {photosLoading ? (
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-4">
+              {[1, 2, 3].map(i => (
+                <div key={i} className="aspect-square bg-gray-200 dark:bg-gray-800 rounded-2xl animate-pulse" />
+              ))}
+            </div>
+          ) : photosError ? (
+            <LoadError message={photosError} onRetry={() => loadPhotos(selectedAlbum)} />
+          ) : photos.length === 0 ? (
             <div className="text-center py-16">
               <Image size={40} className="text-gray-200 dark:text-gray-700 mx-auto mb-3" />
               <p className="text-gray-400 dark:text-gray-500 text-sm">Album trống. Thêm ảnh đầu tiên!</p>
@@ -146,6 +170,8 @@ export function Albums() {
               <div key={i} className="aspect-square bg-gray-200 dark:bg-gray-800 rounded-2xl animate-pulse" />
             ))}
           </div>
+        ) : albumsError ? (
+          <LoadError message={albumsError} onRetry={retryAlbums} />
         ) : albums.length === 0 ? (
           <div className="text-center py-16">
             <Image size={40} className="text-gray-200 dark:text-gray-700 mx-auto mb-3" />

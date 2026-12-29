@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Check, X, Clock, Send } from 'lucide-react';
 import { Modal } from '../ui/Modal';
+import { LoadError } from '../ui/LoadError';
 import { Avatar } from '../ui/Avatar';
 import { api } from '../../lib/api';
 import { useToast } from '../ui/Toast';
@@ -29,14 +30,17 @@ export function RelationRequestsModal({ open, onClose, onAccepted }: Props) {
   const [sent, setSent] = useState<Request[]>([]);
   const [tab, setTab] = useState<'received' | 'sent'>('received');
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const { showToast } = useToast();
   const { user: me } = useAuth();
 
   const load = useCallback(() =>
     api.get<{ received: Request[]; sent: Request[] }>('/family/requests')
-      .then(d => { setReceived(d.received); setSent(d.sent); })
-      .catch((err: unknown) => showToast(`Không tải được yêu cầu quan hệ: ${(err as Error).message}`, 'error')),
-  [showToast]);
+      .then(d => { setReceived(d.received); setSent(d.sent); setLoadError(''); })
+      // Lỗi nằm lại trong hộp thoại thay cho câu "không có yêu cầu nào": bỏ sót một yêu cầu
+      // đang chờ vì tưởng không có thì người gửi chờ mãi
+      .catch((err: unknown) => setLoadError(`Không tải được yêu cầu quan hệ: ${(err as Error).message}`)),
+  []);
 
   useEffect(() => { if (open) load(); }, [open, load]);
 
@@ -88,7 +92,9 @@ export function RelationRequestsModal({ open, onClose, onAccepted }: Props) {
           {tabBtn('sent', 'Đã gửi', sent.length)}
         </div>
 
-        {tab === 'received' && (
+        {loadError && <LoadError compact message={loadError} onRetry={load} />}
+
+        {!loadError && tab === 'received' && (
           received.length === 0
             ? <Empty text="Không có yêu cầu nào đang chờ" />
             : received.map(r => (
@@ -127,7 +133,7 @@ export function RelationRequestsModal({ open, onClose, onAccepted }: Props) {
             ))
         )}
 
-        {tab === 'sent' && (
+        {!loadError && tab === 'sent' && (
           sent.length === 0
             ? <Empty text="Bạn chưa gửi yêu cầu nào" />
             : sent.map(r => (

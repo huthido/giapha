@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Plus, Search } from 'lucide-react';
 import type { Conversation } from '../../types';
 import { Avatar } from '../ui/Avatar';
+import { LoadError } from '../ui/LoadError';
 import { useSocket } from '../../contexts/SocketContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { formatTime } from '../../lib/utils';
@@ -11,9 +12,12 @@ interface ConversationListProps {
   activeId: string | null;
   onSelect: (conv: Conversation) => void;
   onNew: () => void;
+  /** Lỗi tải danh sách; có thì hiện thay cho câu "Chưa có cuộc trò chuyện" */
+  loadError?: string;
+  onRetry?: () => void;
 }
 
-export function ConversationList({ conversations, activeId, onSelect, onNew }: ConversationListProps) {
+export function ConversationList({ conversations, activeId, onSelect, onNew, loadError, onRetry }: ConversationListProps) {
   const [search, setSearch] = useState('');
   const { onlineUsers } = useSocket();
   const { user } = useAuth();
@@ -43,7 +47,9 @@ export function ConversationList({ conversations, activeId, onSelect, onNew }: C
       </div>
 
       <div className="flex-1 overflow-y-auto">
-        {filtered.length === 0 ? (
+        {loadError ? (
+          <LoadError compact message={loadError} onRetry={onRetry} />
+        ) : filtered.length === 0 ? (
           <div className="text-center py-8 text-gray-400 dark:text-gray-500 text-sm">Chưa có cuộc trò chuyện</div>
         ) : (
           filtered.map(conv => {

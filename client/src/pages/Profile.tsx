@@ -5,7 +5,8 @@ import { ProfileHeader } from '../components/profile/ProfileHeader';
 import { GrantLoginModal } from '../components/profile/GrantLoginModal';
 import { PostCard } from '../components/feed/PostCard';
 import { Lightbox } from '../components/ui/Lightbox';
-import { api } from '../lib/api';
+import { api, ApiError } from '../lib/api';
+import { LoadError } from '../components/ui/LoadError';
 import type { User, Post } from '../types';
 import { useAuth } from '../contexts/AuthContext';
 import { useCall } from '../contexts/CallContext';
@@ -40,6 +41,7 @@ export function Profile() {
   const isEditable = isMe || isManagedByMe || isMyProfileAsAdmin;
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
+  const [reloadKey, setReloadKey] = useState(0);
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState<FormData>({ name: '', bio: '', date_of_birth: '', death_date: '', phone: '', address: '', gender: '', hometown: '', occupation: '' });
   const [activeTab, setActiveTab] = useState<'posts' | 'photos'>('posts');
@@ -53,21 +55,29 @@ export function Profile() {
     if (!userId) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- reset loading khi chuyển sang profile khác
     setLoading(true); setLoadError('');
+    // Chuyển sang hồ sơ khác khi yêu cầu này chưa về: bỏ kết quả của nó, kể cả lỗi, để nó
+    // không đè lên hồ sơ đang xem
+    let cancelled = false;
     api.get<User & { posts: Post[] }>(`/users/${userId}`)
       .then(data => {
+        if (cancelled) return;
         const { posts: ps, ...u } = data;
         setProfile(u);
         setPosts(ps);
         setForm({ name: u.name, bio: u.bio || '', date_of_birth: u.date_of_birth || '', death_date: u.death_date || '', phone: u.phone || '', address: u.address || '', gender: u.gender || '', hometown: u.hometown || '', occupation: u.occupation || '' });
       })
       .catch((err: unknown) => {
-        // Bỏ hồ sơ đang hiện (của người xem trước đó) và nói rõ lý do: mất mạng không phải là
-        // "không tìm thấy người dùng"
+        if (cancelled) return;
+        // Bỏ hồ sơ đang hiện (của người xem trước đó). 404 thì đúng là không có người này;
+        // lỗi khác (mất mạng, máy chủ hỏng) phải nói rõ và cho thử lại.
         setProfile(null);
-        setLoadError((err as Error).message);
+        if (!(err instanceof ApiError && err.status === 404)) {
+          setLoadError(`Không tải được hồ sơ: ${(err as Error).message}`);
+        }
       })
-      .finally(() => setLoading(false));
-  }, [userId]);
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [userId, reloadKey]);
 
   const handleSave = async () => {
     try {
@@ -134,7 +144,9 @@ export function Profile() {
   if (!profile) {
     return (
       <AppLayout>
-        <div className="p-8 text-center text-gray-400 dark:text-gray-500">{loadError || 'Không tìm thấy người dùng'}</div>
+        {loadError
+          ? <LoadError message={loadError} onRetry={() => setReloadKey(k => k + 1)} />
+          : <div className="p-8 text-center text-gray-400 dark:text-gray-500">Không tìm thấy người dùng</div>}
       </AppLayout>
     );
   }

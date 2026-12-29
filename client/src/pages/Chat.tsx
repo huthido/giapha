@@ -25,18 +25,21 @@ export function Chat() {
   const { user } = useAuth();
   const { showToast } = useToast();
   const myId = user?.id;
+  const [convError, setConvError] = useState('');
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
-    // Hai yêu cầu thường hỏng cùng lúc (mất mạng): chỉ báo một lần
-    let reported = false;
-    const report = (err: unknown) => {
-      if (reported) return;
-      reported = true;
-      showToast(`Không tải được tin nhắn: ${(err as Error).message}`, 'error');
-    };
-    api.get<Conversation[]>('/conversations').then(setConversations).catch(report);
-    api.get<User[]>('/users').then(us => setUsers(us.filter(u => u.id !== myId))).catch(report);
-  }, [myId, showToast]);
+    let cancelled = false;
+    api.get<Conversation[]>('/conversations')
+      .then(cs => { if (!cancelled) { setConversations(cs); setConvError(''); } })
+      // Nằm lại trong cột hội thoại thay cho câu "Chưa có cuộc trò chuyện"
+      .catch((err: unknown) => { if (!cancelled) setConvError(`Không tải được tin nhắn: ${(err as Error).message}`); });
+    api.get<User[]>('/users')
+      .then(us => { if (!cancelled) setUsers(us.filter(u => u.id !== myId)); })
+      // Danh sách này chỉ dùng cho hộp "Tin nhắn mới": báo đúng tên nó, không gộp vào lỗi tin nhắn
+      .catch((err: unknown) => { if (!cancelled) showToast(`Không tải được danh sách thành viên: ${(err as Error).message}`, 'error'); });
+    return () => { cancelled = true; };
+  }, [myId, reloadKey, showToast]);
 
   useEffect(() => {
     const convId = searchParams.get('conv');
@@ -103,6 +106,10 @@ export function Chat() {
             activeId={activeConv?.id || null}
             onSelect={handleSelectConv}
             onNew={() => setShowNewChat(true)}
+            loadError={convError}
+            // Giữ lỗi trên màn hình cho tới khi tải lại xong: xoá trước thì trong lúc chờ lại hiện
+            // "Chưa có cuộc trò chuyện"
+            onRetry={() => setReloadKey(k => k + 1)}
           />
         </div>
         <div className={`flex-1 min-w-0 bg-gray-50 dark:bg-gray-950 ${activeConv ? 'block' : 'hidden md:block'}`}>

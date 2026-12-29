@@ -7,6 +7,7 @@ import { api } from '../lib/api';
 import type { FamilyEvent, User as UserType } from '../types';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../components/ui/Toast';
+import { LoadError } from '../components/ui/LoadError';
 import { formatDate } from '../lib/utils';
 
 type Tab = 'upcoming' | 'all';
@@ -72,6 +73,8 @@ function EventCard({ event, me, onDelete }: { event: FamilyEvent; me: UserType |
 export function Events() {
   const [events, setEvents] = useState<FamilyEvent[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [reloadKey, setReloadKey] = useState(0);
   const [tab, setTab] = useState<Tab>('upcoming');
   const [showCreate, setShowCreate] = useState(false);
   const [members, setMembers] = useState<UserType[]>([]);
@@ -87,18 +90,19 @@ export function Events() {
     // Đổi tab khi yêu cầu cũ chưa về: bỏ kết quả cũ, không để nó đè lên danh sách của tab mới
     let cancelled = false;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- hiện trạng thái đang tải khi đổi tab
-    setLoading(true);
+    setLoading(true); setLoadError('');
     api.get<FamilyEvent[]>(`/events${tab === 'upcoming' ? '?upcoming=true' : ''}`)
       .then(data => { if (!cancelled) setEvents(data); })
       .catch((err: unknown) => {
         if (cancelled) return;
-        // Bỏ danh sách của tab trước, nếu không nó vẫn nằm dưới tab vừa chọn
+        // Bỏ danh sách của tab trước, nếu không nó vẫn nằm dưới tab vừa chọn. Lỗi nằm lại trên
+        // trang thay cho câu "không có sự kiện": bỏ lỡ một ngày giỗ vì tưởng không có là chuyện lớn.
         setEvents([]);
-        showToast(`Không tải được sự kiện: ${(err as Error).message}`, 'error');
+        setLoadError(`Không tải được sự kiện: ${(err as Error).message}`);
       })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [tab, showToast]);
+  }, [tab, reloadKey]);
 
   useEffect(() => {
     if (!showCreate) return;
@@ -161,6 +165,8 @@ export function Events() {
           <div className="space-y-3">
             {[1, 2, 3].map(i => <div key={i} className="h-24 bg-gray-100 dark:bg-gray-800 rounded-2xl animate-pulse" />)}
           </div>
+        ) : loadError ? (
+          <LoadError message={loadError} onRetry={() => setReloadKey(k => k + 1)} />
         ) : events.length === 0 ? (
           <div className="text-center py-16">
             <CalendarDays size={40} className="text-gray-200 dark:text-gray-700 mx-auto mb-3" />

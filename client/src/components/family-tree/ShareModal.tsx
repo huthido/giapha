@@ -43,6 +43,7 @@ export function ShareModal({ open, onClose, branches }: ShareModalProps) {
   // List state
   const [shares, setShares] = useState<ShareRecord[]>([]);
   const [listLoading, setListLoading] = useState(false);
+  const [listError, setListError] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [revoking, setRevoking] = useState<string | null>(null);
 
@@ -52,14 +53,15 @@ export function ShareModal({ open, onClose, branches }: ShareModalProps) {
   const selectClass = `${inputClass} appearance-none`;
 
   const loadShares = useCallback(async () => {
-    setListLoading(true);
+    setListLoading(true); setListError('');
     try {
       setShares(await api.get<ShareRecord[]>('/shares'));
     } catch (err) {
-      showToast(`Không tải được danh sách link chia sẻ: ${(err as Error).message}`, 'error');
+      // Nằm lại trong hộp thoại thay cho câu "chưa có link chia sẻ nào"; nút làm mới bên cạnh để thử lại
+      setListError(`Không tải được danh sách link chia sẻ: ${(err as Error).message}`);
     }
     setListLoading(false);
-  }, [showToast]);
+  }, []);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -227,9 +229,13 @@ export function ShareModal({ open, onClose, branches }: ShareModalProps) {
       {tab === 'list' && (
         <div className="space-y-3">
           <div className="flex items-center justify-between">
-            <p className="text-sm text-gray-500 dark:text-gray-400">
-              {shares.length === 0 && !listLoading ? 'Chưa có link chia sẻ nào' : `${shares.length} link`}
-            </p>
+            {listError ? (
+              <p role="alert" className="text-sm text-red-600 dark:text-red-400">{listError}</p>
+            ) : (
+              <p className="text-sm text-gray-500 dark:text-gray-400">
+                {shares.length === 0 && !listLoading ? 'Chưa có link chia sẻ nào' : `${shares.length} link`}
+              </p>
+            )}
             <button onClick={loadShares} disabled={listLoading}
               className="p-1.5 text-gray-400 hover:text-amber-500 dark:hover:text-amber-400 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors disabled:opacity-50">
               <RefreshCw size={14} className={listLoading ? 'animate-spin' : ''} />

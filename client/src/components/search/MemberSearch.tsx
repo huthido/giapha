@@ -6,6 +6,7 @@ import type { User } from '../../types';
 import { RELATION_GROUPS, formatDate } from '../../lib/utils';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../ui/Toast';
+import { LoadError } from '../ui/LoadError';
 
 interface RelationForm {
   open: boolean;
@@ -131,20 +132,29 @@ export function MemberSearch({ open, onClose }: MemberSearchProps) {
   const [query, setQuery] = useState('');
   const [all, setAll] = useState<User[]>([]);
   const [sentTo, setSentTo] = useState<Set<string>>(new Set());
+  const [loadError, setLoadError] = useState('');
   const { user: me } = useAuth();
-  const { showToast } = useToast();
   const inputRef = useRef<HTMLInputElement>(null);
+  // Số thứ tự lần tìm: kết quả của lần gõ trước về muộn thì bỏ, không đè lên lần gõ sau
+  const searchRequest = useRef(0);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const fetchUsers = useCallback(async (q: string) => {
     const params = q ? `?q=${encodeURIComponent(q)}` : '';
+    const request = ++searchRequest.current;
     try {
-      setAll(await api.get<User[]>(`/users${params}`));
+      const found = await api.get<User[]>(`/users${params}`);
+      if (request !== searchRequest.current) return;
+      setAll(found);
+      setLoadError('');
     } catch (err) {
-      // Không báo thì ô tìm kiếm hiện "Không tìm thấy thành viên nào" dù thật ra là chưa tải được
-      showToast(`Không tải được danh sách thành viên: ${(err as Error).message}`, 'error');
+      if (request !== searchRequest.current) return;
+      // Bỏ kết quả của lần tìm trước (nếu để lại, chúng nằm dưới ô tìm kiếm đã đổi chữ và vẫn
+      // bấm gửi yêu cầu được), và hiện lỗi thay cho câu "Không tìm thấy thành viên nào"
+      setAll([]);
+      setLoadError(`Không tải được danh sách thành viên: ${(err as Error).message}`);
     }
-  }, [showToast]);
+  }, []);
 
   useEffect(() => {
     if (open) {
@@ -153,8 +163,10 @@ export function MemberSearch({ open, onClose }: MemberSearchProps) {
       setSentTo(new Set());
       setTimeout(() => inputRef.current?.focus(), 100);
     } else {
+      searchRequest.current++;
       setQuery('');
       setAll([]);
+      setLoadError('');
     }
   }, [open, fetchUsers]);
 
@@ -197,7 +209,9 @@ export function MemberSearch({ open, onClose }: MemberSearchProps) {
 
         {/* Results */}
         <div className="overflow-y-auto flex-1 p-4 space-y-3">
-          {results.length === 0 ? (
+          {loadError ? (
+            <LoadError compact message={loadError} onRetry={() => fetchUsers(query)} />
+          ) : results.length === 0 ? (
             <div className="text-center py-10 text-gray-400 dark:text-gray-500 text-sm">
               {query ? 'Không tìm thấy thành viên nào' : 'Nhập tên để tìm kiếm'}
             </div>
