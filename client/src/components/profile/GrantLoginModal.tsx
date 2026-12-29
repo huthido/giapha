@@ -39,7 +39,7 @@ export function GrantLoginModal({ open, onClose, userId, userName, onGranted }: 
       <div className="space-y-4">
         <div className="p-3 bg-amber-50 dark:bg-amber-950/40 rounded-xl text-xs text-amber-700 dark:text-amber-300">
           Sau khi cấp, {userName} có thể tự đăng nhập bằng email và mật khẩu này.
-          Từ lúc đó chỉ {userName} và quản trị viên sửa được hồ sơ; bạn sẽ không còn sửa hộ được.
+          Từ lúc đó hồ sơ thuộc về {userName}: chỉ họ và quản trị viên sửa được, người tạo không còn sửa hộ.
         </div>
 
         <div>

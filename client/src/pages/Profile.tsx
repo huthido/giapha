@@ -129,6 +129,7 @@ export function Profile() {
           profile={profile}
           isMe={isEditable}
           isManagedByMe={isManagedByMe}
+          canContact={!isMe && !isManagedByMe}
           isOnline={onlineUsers.has(profile.id)}
           editing={editing}
           form={form}

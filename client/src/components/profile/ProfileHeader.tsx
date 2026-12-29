@@ -13,8 +13,10 @@ interface FormData {
 
 interface ProfileHeaderProps {
   profile: User;
-  isMe: boolean;         // true nếu là chính mình HOẶC người tạo tài khoản con
+  isMe: boolean;         // true nếu người xem được sửa hồ sơ này (chính mình, người tạo còn thay mặt, admin là người tạo)
   isManagedByMe?: boolean;  // true khi đang xem tài khoản con của mình
+  /** Hiện nút Nhắn tin / Gọi. Mặc định: khi người xem không có quyền sửa. */
+  canContact?: boolean;
   isOnline: boolean;
   editing: boolean;
   form: FormData;
@@ -31,13 +33,14 @@ interface ProfileHeaderProps {
 }
 
 export function ProfileHeader({
-  profile, isMe, isManagedByMe = false, isOnline, editing, form, onFormChange,
+  profile, isMe, isManagedByMe = false, canContact, isOnline, editing, form, onFormChange,
   onSave, onEditToggle, onCancelEdit,
   onAvatarUpload, onCoverUpload,
   onChat, onAudioCall, onVideoCall, onGrantLogin,
 }: ProfileHeaderProps) {
   const avatarRef = useRef<HTMLInputElement>(null);
   const coverRef = useRef<HTMLInputElement>(null);
+  const showContact = canContact ?? !isMe;
 
   const pickFile = (cb: (f: File) => void) =>
     (e: ChangeEvent<HTMLInputElement>) => { const f = e.target.files?.[0]; if (f) cb(f); e.target.value = ''; };
@@ -74,9 +77,8 @@ export function ProfileHeader({
           </div>
 
           {/* Actions */}
-          <div className="flex gap-2">
-            {isMe ? (
-              editing ? (
+          <div className="flex flex-wrap justify-end gap-2">
+            {isMe && editing ? (
                 <>
                   <button onClick={onSave}
                     className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-sm font-medium transition-colors">
@@ -87,7 +89,25 @@ export function ProfileHeader({
                     <X size={16} />
                   </button>
                 </>
-              ) : (
+            ) : (
+              <>
+                {showContact && (
+                  <>
+                    <button onClick={onChat}
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-sm font-medium transition-colors">
+                      <MessageCircle size={14} /> Nhắn tin
+                    </button>
+                    <button onClick={onAudioCall}
+                      className="p-1.5 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300 rounded-lg transition-colors">
+                      <Phone size={16} />
+                    </button>
+                    <button onClick={onVideoCall}
+                      className="p-1.5 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300 rounded-lg transition-colors">
+                      <Video size={16} />
+                    </button>
+                  </>
+                )}
+                {isMe && (
                 <>
                   {onGrantLogin && (
                     <button onClick={onGrantLogin}
@@ -100,21 +120,7 @@ export function ProfileHeader({
                     <Edit2 size={14} /> Chỉnh sửa
                   </button>
                 </>
-              )
-            ) : (
-              <>
-                <button onClick={onChat}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-sm font-medium transition-colors">
-                  <MessageCircle size={14} /> Nhắn tin
-                </button>
-                <button onClick={onAudioCall}
-                  className="p-1.5 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300 rounded-lg transition-colors">
-                  <Phone size={16} />
-                </button>
-                <button onClick={onVideoCall}
-                  className="p-1.5 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300 rounded-lg transition-colors">
-                  <Video size={16} />
-                </button>
+                )}
               </>
             )}
           </div>
