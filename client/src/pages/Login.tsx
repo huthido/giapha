@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { GitBranch, Eye, EyeOff } from 'lucide-react';
@@ -8,6 +8,7 @@ import type { User } from '../types';
 import { useToast } from '../components/ui/Toast';
 import { ThemeToggle } from '../components/ui/ThemeToggle';
 import { OAuthButtons } from '../components/auth/OAuthButtons';
+import { takePendingInvite } from '../lib/pendingInvite';
 import { useSearchParams } from 'react-router-dom';
 
 export function Login() {
@@ -20,10 +21,19 @@ export function Login() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
 
-  // Hiện thông báo nếu OAuth thất bại
-  if (searchParams.get('error') === 'oauth_failed') {
+  // Đăng nhập Google/Facebook hỏng (người dùng từ chối, nhà cung cấp lỗi): máy chủ đưa thẳng về
+  // đây kèm ?error=oauth_failed. Báo một lần rồi bỏ tham số khỏi địa chỉ để tải lại không báo nữa.
+  // Nếu lần đăng nhập đó xuất phát từ một lời mời thì đưa về lại trang lời mời để thử lại; mã mời
+  // tạm lấy ra là xoá, không để lại cho người đăng nhập sau trên cùng máy.
+  const oauthFailed = searchParams.get('error') === 'oauth_failed';
+  const oauthFailureHandled = useRef(false);
+  useEffect(() => {
+    if (!oauthFailed || oauthFailureHandled.current) return;
+    oauthFailureHandled.current = true;
     showToast('Đăng nhập qua mạng xã hội thất bại', 'error');
-  }
+    const pendingInvite = takePendingInvite();
+    navigate(pendingInvite ? `/join?token=${encodeURIComponent(pendingInvite)}` : '/login', { replace: true });
+  }, [oauthFailed, showToast, navigate]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -32,8 +42,8 @@ export function Login() {
       const { token, user } = await api.post<{ token: string; user: User }>('/auth/login', { email, password });
       login(token, user);
       navigate('/');
-    } catch (err: any) {
-      showToast(err.message, 'error');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Đăng nhập không thành công, hãy thử lại', 'error');
     } finally { setLoading(false); }
   };
 

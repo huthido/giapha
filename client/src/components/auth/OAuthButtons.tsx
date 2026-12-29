@@ -1,3 +1,5 @@
+import { clearPendingInvite } from '../../lib/pendingInvite';
+
 const SERVER = import.meta.env.VITE_SERVER_URL ?? 'http://localhost:5109';
 
 function GoogleIcon() {
@@ -31,8 +33,11 @@ export function OAuthButtons({ label = 'Đăng nhập' }: { label?: string }) {
         </div>
       </div>
 
+      {/* Đăng nhập từ đây không gắn với lời mời nào: xoá mã mời tạm mà một lần bấm Google/Facebook
+          bỏ dở ở trang /join có thể còn để lại, kẻo người này nhận nhầm lời mời của người trước. */}
       <a
         href={`${SERVER}/api/auth/google`}
+        onClick={clearPendingInvite}
         className="flex items-center justify-center gap-3 w-full py-3 px-4 border border-gray-200 dark:border-gray-700 rounded-xl text-sm font-medium text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-800 hover:bg-gray-50 dark:hover:bg-gray-700 active:bg-gray-100 dark:active:bg-gray-700 transition-colors min-h-[48px] touch-manipulation"
       >
         <GoogleIcon />
@@ -41,6 +46,7 @@ export function OAuthButtons({ label = 'Đăng nhập' }: { label?: string }) {
 
       <a
         href={`${SERVER}/api/auth/facebook`}
+        onClick={clearPendingInvite}
         className="flex items-center justify-center gap-3 w-full py-3 px-4 border border-gray-200 dark:border-gray-700 rounded-xl text-sm font-medium text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-800 hover:bg-gray-50 dark:hover:bg-gray-700 active:bg-gray-100 dark:active:bg-gray-700 transition-colors min-h-[48px] touch-manipulation"
       >
         <FacebookIcon />
