@@ -85,8 +85,8 @@ export const SESSION_LOAD_TIMEOUT_MS = 15_000;
 
 export const api = {
   get: <T>(path: string, signal?: AbortSignal) => request<T>(path, signal ? { signal } : undefined),
-  post: <T>(path: string, body?: object) =>
-    request<T>(path, { method: 'POST', body: body ? JSON.stringify(body) : undefined }),
+  post: <T>(path: string, body?: object, signal?: AbortSignal) =>
+    request<T>(path, { method: 'POST', body: body ? JSON.stringify(body) : undefined, signal }),
   put: <T>(path: string, body?: object) =>
     request<T>(path, { method: 'PUT', body: body ? JSON.stringify(body) : undefined }),
   delete: <T>(path: string) => request<T>(path, { method: 'DELETE' }),
