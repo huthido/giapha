@@ -155,7 +155,19 @@ export async function startServer(
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'giapha-thu-'));
   const dbPath = path.join(dir, 'data', 'giapha.db');
   const uploadDir = path.join(dir, 'uploads');
-  const removeDir = () => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  // Dọn thư mục tạm. Trên Windows đôi lúc thư mục còn bị khoá thêm vài giây sau khi mọi tiến
+  // trình đã đóng file (EPERM / EBUSY, nhất là ở các file thử nạp module của server ngay trong
+  // tiến trình thử): đó không phải lỗi của thứ đang được thử, nên chỉ cảnh báo và để hệ điều hành
+  // dọn thư mục tạm sau. Lỗi khác vẫn ném ra.
+  const removeDir = () => {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'EPERM' && code !== 'EBUSY' && code !== 'ENOTEMPTY') throw err;
+      console.warn(`[thử] chưa xoá được thư mục tạm ${dir} (${code}), để lại cho hệ điều hành dọn`);
+    }
+  };
 
   let child: ChildProcess | null = null;
   const chunks: string[] = [];
