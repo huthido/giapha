@@ -45,6 +45,9 @@ export function FamilyTree() {
   // socket) đều tải kèm nhánh, để ô chọn nhánh không nằm trống mãi sau một lần hỏng.
   const branchesLoadedRef = useRef(false);
   const branchesLoadingRef = useRef(false);
+  // Kết quả của lần tải cây MỚI NHẤT (không phải của lần đã phát yêu cầu nhánh): quyết định có
+  // báo riêng lỗi tải nhánh hay không
+  const lastTreeOkRef = useRef(false);
 
   const loadTree = useCallback(async () => {
     if (loadingRef.current) return;
@@ -59,19 +62,19 @@ export function FamilyTree() {
         .then(loaded => ({ branches: loaded }), (err: unknown) => ({ error: err as Error }));
     }
 
-    let treeOk = true;
     try {
       const { nodes: ns, edges: es } = await api.get<{ nodes: FamilyNode[]; edges: Relationship[] }>('/family/tree');
       setNodes(ns); setEdges(es);
       setTreeError('');
       hasTreeRef.current = true;
+      lastTreeOkRef.current = true;
     } catch (err) {
       const message = `Không tải được cây gia phả: ${(err as Error).message}`;
       // Chưa có cây nào để hiện: lỗi nằm lại trên trang thay cho câu "Cây gia phả trống".
       // Đang hiện cây cũ: giữ cây, báo bằng toast là dữ liệu chưa được làm mới.
       if (hasTreeRef.current) showToast(message, 'error');
       else setTreeError(message);
-      treeOk = false;
+      lastTreeOkRef.current = false;
     }
     loadingRef.current = false;
     setLoading(false);
@@ -82,9 +85,10 @@ export function FamilyTree() {
     if ('branches' in result) {
       setBranches(result.branches);
       branchesLoadedRef.current = true;
-    } else if (treeOk) {
-      // Cây và nhánh thường hỏng cùng lúc (mất mạng): cây đã báo rồi thì không báo thêm.
-      // Lần tải cây kế tiếp sẽ thử lại nhánh.
+    } else if (lastTreeOkRef.current) {
+      // Cây và nhánh thường hỏng cùng lúc (mất mạng): cây đang báo lỗi thì không báo thêm, lần tải
+      // cây kế tiếp sẽ thử lại nhánh. Cây đang hiện bình thường (kể cả nhờ một lần "Thử lại" chạy
+      // xong trong lúc yêu cầu nhánh này còn chờ) thì phải nói rõ là nhánh chưa tải được.
       showToast(`Không tải được danh sách nhánh: ${result.error.message}`, 'error');
     }
   }, [showToast]);
