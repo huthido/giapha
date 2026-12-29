@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import db from '../db/database';
-import { verifyJWT, requireFamily, inFamily, signJWT, AuthRequest } from '../middleware/auth';
+import { verifyJWT, requireFamily, inFamily, reissueForFamily, AuthRequest } from '../middleware/auth';
 import { REVERSE } from '../lib/relations';
 import { addFamilyMember, rememberFamily, sessionFamilyFields } from '../lib/families';
 
@@ -154,11 +154,12 @@ router.post('/accept/:token', verifyJWT, (req: AuthRequest, res: Response): void
   const { invite } = outcome;
 
   const inviter = db.prepare('SELECT id, name, avatar FROM users WHERE id = ?').get(invite.created_by);
-  // Gia đình đang mở nằm trong token: trả token mới để client mở ngay gia đình vừa vào
+  // Gia đình đang mở nằm trong token: trả token mới (cùng hạn với token đang dùng) để client mở
+  // ngay gia đình vừa vào
   res.json({
     ok: true,
     inviter,
-    token: signJWT(userId, undefined, req.tokenReauthAt, invite.family_id),
+    token: reissueForFamily(req, invite.family_id),
     ...sessionFamilyFields(userId, invite.family_id),
   });
 });

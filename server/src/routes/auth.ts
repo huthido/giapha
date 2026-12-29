@@ -4,11 +4,15 @@ import { v4 as uuidv4 } from 'uuid';
 import rateLimit from 'express-rate-limit';
 import type { Server } from 'socket.io';
 import db from '../db/database';
-import { signJWT, verifyJWT, requireAdmin, isAdmin, currentFamily, AuthRequest } from '../middleware/auth';
+import {
+  signJWT, verifyJWT, requireFamilyAdmin, inFamily, currentFamily, reissueForFamily, pinnedFamilyOf, AuthRequest,
+} from '../middleware/auth';
 import { asyncHandler } from '../lib/safe';
 import { isManagedEmail } from '../lib/relations';
 import { hasPasswordLogin, passwordLimiter, confirmOwnIdentity } from '../lib/passwords';
-import { defaultFamilyOf, isFamilyMember, rememberFamily, sessionFamilyFields } from '../lib/families';
+import { defaultFamilyOf, isFamilyMember, rememberFamily, roleInFamily, sessionFamilyFields } from '../lib/families';
+import { soleFamilyAccount } from '../lib/scope';
+import { bindIO, disconnectAccount } from '../socket/rooms';
 
 const router = Router();
 
@@ -18,8 +22,8 @@ const router = Router();
  */
 const PUBLIC_SELF_COLUMNS = 'id, name, email, avatar, bio, date_of_birth, phone, address, cover_photo';
 
-let _io: Server | null = null;
-export function setAuthIO(io: Server) { _io = io; }
+/** index.ts gọi lúc khởi động; máy chủ socket dùng chung nằm ở socket/rooms.ts. */
+export function setAuthIO(io: Server) { bindIO(io); }
 
 // Throttle credential endpoints to slow down brute-force / signup spam.
 const authLimiter = rateLimit({
@@ -154,9 +158,8 @@ router.post('/switch-family', verifyJWT, (req: AuthRequest, res: Response): void
     return;
   }
   rememberFamily(userId, familyId);
-  // Giữ nguyên dấu xác thực lại (`ra`) của phiên: cùng một người, mốc thời gian không đổi
-  const token = signJWT(userId, undefined, req.tokenReauthAt, familyId);
-  res.json({ token, ...sessionFamilyFields(userId, familyId) });
+  // Token mới giữ nguyên hạn và dấu xác thực lại của phiên (xem reissueForFamily)
+  res.json({ token: reissueForFamily(req, familyId), ...sessionFamilyFields(userId, familyId) });
 });
 
 // POST /auth/change-password — chủ tài khoản tự đổi mật khẩu. Đổi xong mọi phiên đăng nhập cũ
@@ -201,16 +204,20 @@ router.post('/change-password', verifyJWT, passwordLimiter, asyncHandler(async (
     return;
   }
   // Kết nối realtime mở bằng token cũ vẫn sống nếu không ngắt; phiên vừa đổi sẽ tự nối lại bằng token mới
-  _io?.in(`user:${req.userId}`).disconnectSockets(true);
-  res.json({ token: signJWT(req.userId as string) });
+  disconnectAccount(req.userId as string);
+  // Vừa nhập đúng mật khẩu nên phiên được hạn mới; gia đình đang mở giữ nguyên (không thì phiên
+  // này âm thầm nhảy sang gia đình mà một máy khác của cùng người vừa mở)
+  res.json({ token: signJWT(req.userId as string, undefined, undefined, pinnedFamilyOf(req)) });
 }));
 
-// POST /auth/reset-password — quản trị viên đặt mật khẩu mới cho một thành viên quên mật khẩu
-// (hoặc bị người khác đổi mất). Mọi phiên của thành viên đó hết hiệu lực; họ được nhắc tự đổi lại.
+// POST /auth/reset-password — admin của gia đình đang mở đặt mật khẩu mới cho một thành viên quên
+// mật khẩu (hoặc bị người khác đổi mất). Mọi phiên của thành viên đó hết hiệu lực; họ được nhắc tự
+// đổi lại. CHỈ áp dụng cho tài khoản không ở gia đình nào khác: mật khẩu mở mọi gia đình của một
+// người, nên admin gia đình này không được nắm đường vào gia đình khác của họ.
 // Quản trị viên phải xác nhận lại danh tính (xem confirmOwnIdentity), để người chỉ cầm được phiên
 // admin không đặt lại được mật khẩu người khác. Cấp quyền admin (PUT /users/:id/role) đòi cùng
 // bước xác nhận đó, nên không vòng qua được bằng cách tự cấp quyền cho một tài khoản khác.
-router.post('/reset-password', verifyJWT, requireAdmin, passwordLimiter, asyncHandler(async (req: AuthRequest, res: Response): Promise<void> => {
+router.post('/reset-password', requireFamilyAdmin, passwordLimiter, inFamily(async (req, res): Promise<void> => {
   const { user_id, new_password, admin_password } = req.body ?? {};
   if (typeof user_id !== 'string' || !user_id) {
     res.status(400).json({ error: 'Thiếu thành viên cần đặt lại mật khẩu' });
@@ -225,10 +232,22 @@ router.post('/reset-password', verifyJWT, requireAdmin, passwordLimiter, asyncHa
     res.status(400).json({ error: 'Hãy dùng mục "Đổi mật khẩu" để đổi mật khẩu của chính bạn' });
     return;
   }
+  // Người của gia đình khác: trả lời như không tồn tại. Kiểm TRƯỚC khi hỏi mật khẩu, để thứ tự
+  // lỗi không cho biết id đó có thật hay không.
+  const notFound = { error: 'Không tìm thấy thành viên' };
+  const reachesOtherFamily = { error: 'Tài khoản này còn thuộc gia đình khác nên quản trị viên không đặt lại mật khẩu được' };
+  if (!isFamilyMember(req.familyId, user_id)) {
+    res.status(404).json(notFound);
+    return;
+  }
+  if (!soleFamilyAccount(req.familyId, user_id)) {
+    res.status(409).json(reachesOtherFamily);
+    return;
+  }
   if (!(await confirmOwnIdentity(req, res, admin_password))) return;
   const target = db.prepare('SELECT id, password FROM users WHERE id = ?').get(user_id) as { id: string; password: string } | undefined;
   if (!target) {
-    res.status(404).json({ error: 'Không tìm thấy thành viên' });
+    res.status(404).json(notFound);
     return;
   }
   // Hồ sơ được quản lý thì dùng "Cấp đăng nhập"; tài khoản chỉ có Google/Facebook không có mật khẩu
@@ -237,20 +256,26 @@ router.post('/reset-password', verifyJWT, requireAdmin, passwordLimiter, asyncHa
     return;
   }
   const hashed = await bcrypt.hash(new_password as string, 10);
-  // Lúc chờ so và băm mật khẩu, người thao tác có thể đã bị hạ quyền hoặc bị xoá
-  if (!isAdmin(req.userId)) {
-    res.status(403).json({ error: 'Chỉ quản trị viên mới có quyền này' });
+  // Kiểm lại và ghi trong một transaction: lúc chờ so và băm mật khẩu, người thao tác có thể đã bị
+  // hạ quyền / bị gỡ, còn đích có thể đã rời gia đình này hoặc vừa vào thêm một gia đình khác.
+  const refused = db.transaction((): { status: number; body: { error: string } } | null => {
+    if (roleInFamily(req.familyId, req.userId) !== 'admin') {
+      return { status: 403, body: { error: 'Chỉ quản trị viên của gia đình mới có quyền này' } };
+    }
+    if (!isFamilyMember(req.familyId, user_id)) return { status: 404, body: notFound };
+    if (!soleFamilyAccount(req.familyId, user_id)) return { status: 409, body: reachesOtherFamily };
+    const result = db.prepare(
+      `UPDATE users SET password = ?, token_version = token_version + 1, password_set_by_other = 1 WHERE id = ?`
+    ).run(hashed, target.id);
+    // vừa bị xoá trong lúc băm mật khẩu
+    return result.changes === 0 ? { status: 404, body: notFound } : null;
+  }).immediate();
+  if (refused) {
+    res.status(refused.status).json(refused.body);
     return;
   }
-  const result = db.prepare(
-    `UPDATE users SET password = ?, token_version = token_version + 1, password_set_by_other = 1 WHERE id = ?`
-  ).run(hashed, target.id);
-  if (result.changes === 0) {
-    res.status(404).json({ error: 'Không tìm thấy thành viên' }); // vừa bị xoá trong lúc băm mật khẩu
-    return;
-  }
-  _io?.in(`user:${target.id}`).disconnectSockets(true);
-  console.log(`[auth] Quản trị viên ${req.userId} đã đặt lại mật khẩu của tài khoản ${target.id}`);
+  disconnectAccount(target.id);
+  console.log(`[auth] Quản trị viên ${req.userId} của gia đình ${req.familyId} đã đặt lại mật khẩu của tài khoản ${target.id}`);
   res.json({ ok: true });
 }));
 

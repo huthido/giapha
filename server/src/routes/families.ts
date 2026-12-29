@@ -1,6 +1,6 @@
 import { Router, Response } from 'express';
 import rateLimit from 'express-rate-limit';
-import { verifyJWT, signJWT, AuthRequest } from '../middleware/auth';
+import { verifyJWT, reissueForFamily, AuthRequest } from '../middleware/auth';
 import { cleanFamilyName, createFamily, familiesOf, sessionFamilyFields } from '../lib/families';
 
 /**
@@ -18,6 +18,9 @@ const createLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   keyGenerator: (req) => (req as AuthRequest).userId as string,
+  // Chỉ đếm lần tạo THÀNH CÔNG: gõ sai tên vài lần không được làm người dùng bị chặn cả giờ với
+  // thông báo "vừa tạo nhiều gia đình" trong khi chưa tạo được gia đình nào.
+  skipFailedRequests: true,
   message: { error: 'Bạn vừa tạo nhiều gia đình, hãy thử lại sau' },
 });
 
@@ -33,7 +36,7 @@ router.post('/', verifyJWT, createLimiter, (req: AuthRequest, res: Response): vo
   const name = cleanFamilyName(req.body?.name); // tên không hợp lệ → UserInputError → 400
   const familyId = createFamily(userId, name);
   res.status(201).json({
-    token: signJWT(userId, undefined, req.tokenReauthAt, familyId),
+    token: reissueForFamily(req, familyId),
     ...sessionFamilyFields(userId, familyId),
   });
 });

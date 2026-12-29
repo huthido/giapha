@@ -167,6 +167,61 @@ describe('gia đình đang mở nằm trong token', () => {
     writeDb(server, db => db.prepare(`UPDATE family_members SET role = 'member' WHERE family_id = ? AND user_id = ?`).run(famA.id, em.id));
     assert.equal((await call(server, 'GET', '/api/auth/me', { as: emA })).body.role, 'member');
   });
+
+  /** Nội dung (chưa kiểm chữ ký) của một JWT. */
+  const claims = (token: string): { exp: number; fid?: string; ra?: number } =>
+    JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
+
+  test('token cấp lại khi chuyển gia đình / nhận lời mời không dài hạn hơn token đang dùng', async () => {
+    // Token sắp hết hạn (còn 60 giây): ai cầm nó cũng không được đổi lấy một phiên 30 ngày
+    const exp = Math.floor(Date.now() / 1000) + 60;
+    const shortLived = { ...chung, token: forgeToken({ userId: chung.id, tv: 0, fid: famA.id, exp }) };
+    const switched = await call(server, 'POST', '/api/auth/switch-family', { as: shortLived, body: { family_id: famB.id } });
+    assert.equal(switched.status, 200, switched.text);
+    assert.equal(claims(switched.body.token).exp, exp);
+    assert.equal(claims(switched.body.token).fid, famB.id);
+    const again = await call(server, 'POST', '/api/auth/switch-family', {
+      as: { ...chung, token: switched.body.token }, body: { family_id: famA.id },
+    });
+    assert.equal(claims(again.body.token).exp, exp, 'chuyển qua lại nhiều lần cũng không gia hạn');
+
+    const guest = await register(server, 'Khách Token Ngắn');
+    const guestShort = { ...guest, token: forgeToken({ userId: guest.id, tv: 0, exp }) };
+    const invite = await call(server, 'POST', '/api/invites', { as: an, body: {} });
+    const accepted = await call(server, 'POST', `/api/invites/accept/${invite.body.token}`, { as: guestShort });
+    assert.equal(accepted.status, 200, accepted.text);
+    assert.equal(claims(accepted.body.token).exp, exp);
+  });
+
+  test('đổi mật khẩu: phiên giữ nguyên gia đình đang mở dù máy khác vừa chuyển sang gia đình kia', async () => {
+    const hai = await register(server, 'Hai Máy Hai Nhà');
+    const may1 = await joinByInvite(server, an, hai);          // máy 1 đang mở A
+    await joinByInvite(server, binh, may1);                     // máy 2 vào B → gia đình dùng gần nhất là B
+    const changed = await call(server, 'POST', '/api/auth/change-password', {
+      as: may1, body: { current_password: hai.password, new_password: 'mat-khau-moi-456' },
+    });
+    assert.equal(changed.status, 200, changed.text);
+    assert.equal(claims(changed.body.token).fid, famA.id);
+    const me = await call(server, 'GET', '/api/auth/me', { as: { ...hai, token: changed.body.token } });
+    assert.equal(me.body.family_id, famA.id, 'phiên của máy 1 đã nhảy sang gia đình khác');
+  });
+
+  test('đổi mật khẩu sau khi bị gỡ khỏi gia đình đang mở: token mới không tự mở gia đình khác', async () => {
+    const ba = await register(server, 'Ba Vừa Bị Gỡ');
+    const baA = await joinByInvite(server, an, ba);
+    await joinByInvite(server, binh, baA);
+    writeDb(server, db => db.prepare('DELETE FROM family_members WHERE family_id = ? AND user_id = ?').run(famA.id, ba.id));
+    const changed = await call(server, 'POST', '/api/auth/change-password', {
+      as: baA, body: { current_password: ba.password, new_password: 'mat-khau-moi-789' },
+    });
+    assert.equal(changed.status, 200, changed.text);
+    const next = { ...ba, token: changed.body.token };
+    const scoped = await call(server, 'GET', '/api/invites', { as: next });
+    assert.equal(scoped.status, 403);
+    assert.equal(scoped.body.code, 'family_required');
+    // họ phải tự chọn gia đình còn lại, không bị đưa sang đó trong im lặng
+    assert.equal((await call(server, 'POST', '/api/auth/switch-family', { as: next, body: { family_id: famB.id } })).status, 200);
+  });
 });
 
 describe('lời mời đưa người vào gia đình', () => {

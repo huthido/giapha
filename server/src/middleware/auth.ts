@@ -58,11 +58,13 @@ export function extractToken(req: Request): string | null {
   return null;
 }
 
-interface TokenPayload { userId?: unknown; tv?: unknown; iat?: unknown; ra?: unknown; fid?: unknown }
+interface TokenPayload { userId?: unknown; tv?: unknown; iat?: unknown; exp?: unknown; ra?: unknown; fid?: unknown }
 
 export interface VerifiedToken {
   userId: string;
   issuedAt: number | null;
+  /** Thời điểm token hết hạn (giây kể từ epoch). */
+  expiresAt: number | null;
   reauthAt: number | null;
   /**
    * Gia đình ghi trong token (claim `fid`), CHƯA kiểm tư cách thành viên: dùng `familyOfToken`
@@ -97,6 +99,7 @@ export function verifyToken(token: string): VerifiedToken | null {
   return {
     userId: payload.userId,
     issuedAt: typeof payload.iat === 'number' ? payload.iat : null,
+    expiresAt: typeof payload.exp === 'number' ? payload.exp : null,
     reauthAt: typeof payload.ra === 'number' ? payload.ra : null,
     claimedFamilyId: typeof payload.fid === 'string' && payload.fid ? payload.fid : null,
   };
@@ -159,6 +162,34 @@ export function verifyJWT(req: AuthRequest, res: Response, next: NextFunction): 
 export function currentFamily(req: AuthRequest): FamilySession | null {
   const verified = verifiedTokens.get(req);
   return verified ? familyOfToken(verified) : null;
+}
+
+function verifiedTokenOf(req: AuthRequest): VerifiedToken {
+  const verified = verifiedTokens.get(req);
+  if (!verified) throw new Error('Cần verifyJWT trước khi cấp lại token cho phiên');
+  return verified;
+}
+
+/**
+ * Cấp lại token cho CHÍNH phiên này, mở gia đình `familyId` (nơi gọi đã kiểm tư cách thành viên):
+ * dùng khi chuyển gia đình, tạo gia đình, nhận lời mời. Token mới GIỮ NGUYÊN hạn và dấu xác thực
+ * lại của token đang dùng — người gọi không xác thực thêm gì, nên không được nhận phiên dài hơn:
+ * nếu không, ai cầm một token lộ cứ chuyển gia đình là gia hạn phiên mãi mãi.
+ */
+export function reissueForFamily(req: AuthRequest, familyId: string): string {
+  const verified = verifiedTokenOf(req);
+  return signJWT(verified.userId, undefined, verified.reauthAt ?? undefined, familyId, verified.expiresAt ?? undefined);
+}
+
+/**
+ * Gia đình mà token của phiên này gắn với, để token cấp lại sau khi XÁC THỰC LẠI (đổi mật khẩu)
+ * vẫn mở đúng gia đình client đang hiển thị: gia đình ghi trong token — kể cả khi người gọi vừa
+ * bị gỡ khỏi đó (token mới khi ấy cũng không mở được gia đình nào, không tự nhảy sang gia đình
+ * khác) — hoặc, với token không nêu gia đình, gia đình mặc định ngay lúc này.
+ */
+export function pinnedFamilyOf(req: AuthRequest): string | null {
+  const verified = verifiedTokenOf(req);
+  return verified.claimedFamilyId ?? defaultFamilyOf(verified.userId)?.familyId ?? null;
 }
 
 /**
@@ -238,11 +269,21 @@ export function inFamily(
  * `familyId`: gia đình đang mở của phiên, ghi vào claim `fid`. Nơi gọi phải vừa kiểm người này là
  * thành viên; dù vậy mỗi yêu cầu vẫn kiểm lại (xem `familyOfToken`). Bỏ trống thì token không nêu
  * gia đình và mỗi yêu cầu dùng gia đình mặc định của người đó.
+ *
+ * `expiresAt` (giây kể từ epoch): hạn tuyệt đối của token. CHỈ bỏ trống (= hạn đầy đủ tính từ
+ * bây giờ) khi người dùng vừa xác thực thật (đăng nhập, đăng ký, đổi mật khẩu). Cấp lại token cho
+ * một phiên đang có thì dùng `reissueForFamily`, hàm đó giữ nguyên hạn cũ.
  */
-export function signJWT(userId: string, tokenVersion?: number, reauthAt?: number, familyId?: string | null): string {
+export function signJWT(
+  userId: string, tokenVersion?: number, reauthAt?: number, familyId?: string | null, expiresAt?: number,
+): string {
   const tv = tokenVersion ?? tokenVersionOf(userId) ?? 0;
-  const payload: { userId: string; tv: number; ra?: number; fid?: string } = { userId, tv };
+  const payload: { userId: string; tv: number; ra?: number; fid?: string; exp?: number } = { userId, tv };
   if (reauthAt !== undefined) payload.ra = Math.floor(reauthAt);
   if (familyId) payload.fid = familyId;
+  if (expiresAt !== undefined) {
+    payload.exp = Math.floor(expiresAt);
+    return jwt.sign(payload, JWT_SECRET);
+  }
   return jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN as jwt.SignOptions['expiresIn'] });
 }

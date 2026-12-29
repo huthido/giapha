@@ -1,0 +1,57 @@
+import db from '../db/database';
+
+/**
+ * File lưu trên đĩa (thư mục uploads/, phục vụ qua GET /uploads/<tên>) thuộc về ai. Mỗi file có
+ * một dòng trong bảng `uploads`:
+ *  - `family_id`: file của một gia đình (ảnh bài viết, album, tin nhắn) — chỉ thành viên gia đình đó tải được;
+ *  - `owner_user_id`: ảnh đại diện / ảnh bìa của một người — chính họ và thành viên các gia đình
+ *    họ đang ở tải được.
+ * File không có dòng nào thì không ai tải được. Ảnh lưu trên Garage (URL https) không qua đây.
+ */
+
+const LOCAL_PREFIX = '/uploads/';
+const SAFE_NAME = /^[A-Za-z0-9._-]+$/;
+
+/** Tên file trên đĩa của một URL `/uploads/<tên>`; null nếu không phải file lưu trên đĩa. */
+export function localUploadName(url: unknown): string | null {
+  if (typeof url !== 'string' || !url.startsWith(LOCAL_PREFIX)) return null;
+  const name = url.slice(LOCAL_PREFIX.length);
+  return SAFE_NAME.test(name) && name !== '.' && name !== '..' ? name : null;
+}
+
+/** Ghi nhận các file vừa tải lên là của gia đình này. URL không phải file trên đĩa thì bỏ qua. */
+export function recordFamilyUploads(familyId: string, urls: readonly unknown[]): void {
+  const insert = db.prepare(
+    `INSERT INTO uploads (filename, family_id) VALUES (?, ?)
+     ON CONFLICT(filename) DO UPDATE SET family_id = COALESCE(uploads.family_id, excluded.family_id)`
+  );
+  for (const url of urls) {
+    const name = localUploadName(url);
+    if (name) insert.run(name, familyId);
+  }
+}
+
+/** Ghi nhận file vừa tải lên là ảnh đại diện / ảnh bìa của người này. */
+export function recordPersonalUpload(ownerUserId: string, url: unknown): void {
+  const name = localUploadName(url);
+  if (!name) return;
+  db.prepare(
+    `INSERT INTO uploads (filename, owner_user_id) VALUES (?, ?)
+     ON CONFLICT(filename) DO UPDATE SET owner_user_id = excluded.owner_user_id`
+  ).run(name, ownerUserId);
+}
+
+/**
+ * Người đang mở gia đình `familyId` có được tải file này không: file của chính gia đình đó, ảnh cá
+ * nhân của chính họ, hoặc ảnh cá nhân của một thành viên gia đình đó.
+ */
+export function canReadUpload(session: { userId: string; familyId: string }, filename: string): boolean {
+  const row = db.prepare('SELECT family_id, owner_user_id FROM uploads WHERE filename = ?').get(filename) as
+    { family_id: string | null; owner_user_id: string | null } | undefined;
+  if (!row) return false;
+  if (row.family_id === session.familyId) return true;
+  if (!row.owner_user_id) return false;
+  if (row.owner_user_id === session.userId) return true;
+  return !!db.prepare('SELECT 1 FROM family_members WHERE family_id = ? AND user_id = ?')
+    .get(session.familyId, row.owner_user_id);
+}

@@ -347,7 +347,8 @@ export async function joinByInvite(
 
 /** Ký một token bằng bí mật của server thử, với nội dung tuỳ ý (token kiểu cũ, token nêu gia đình lạ…). */
 export function forgeToken(payload: Record<string, unknown>): string {
-  return jwt.sign(payload, TEST_JWT_SECRET, { expiresIn: '1h' });
+  // Nội dung tự nêu `exp` thì dùng đúng hạn đó (jsonwebtoken không cho vừa có exp vừa có expiresIn)
+  return 'exp' in payload ? jwt.sign(payload, TEST_JWT_SECRET) : jwt.sign(payload, TEST_JWT_SECRET, { expiresIn: '1h' });
 }
 
 /** Chạy `fn` với một kết nối GHI vào DB của server thử (để dựng tình huống không có route nào tạo ra). */
