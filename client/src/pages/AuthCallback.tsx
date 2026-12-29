@@ -7,7 +7,7 @@ import type { User } from '../types';
 // Trang trung gian: nhận token từ OAuth redirect, lưu vào localStorage rồi chuyển trang
 export function AuthCallback() {
   const [params] = useSearchParams();
-  const { login } = useAuth();
+  const { login, logout } = useAuth();
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -32,8 +32,11 @@ export function AuthCallback() {
         login(token, user);
         navigate('/', { replace: true });
       })
-      .catch(() => {
-        localStorage.removeItem('giapha_token');
+      .catch(err => {
+        console.error('[auth] Đăng nhập qua Google/Facebook: không tải được thông tin tài khoản', err);
+        // Qua logout() chứ không xoá thẳng localStorage: AuthProvider có thể đang chờ tải người
+        // dùng theo chính token này, phải được báo để gỡ màn chờ.
+        logout();
         navigate('/login?error=oauth_failed', { replace: true });
       });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps

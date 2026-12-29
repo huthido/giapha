@@ -15,7 +15,12 @@ interface AuthContextType {
   loadError: string | null;
   /** Hỏi lại ngay, không chờ lần tự thử lại kế tiếp. */
   retrySession: () => void;
+  /** Lần hỏi lại do người dùng bấm đang chạy (để khoá nút và báo "đang thử"). */
+  retrying: boolean;
 }
+
+/** /auth/me treo quá lâu thì coi là hỏng, để màn chờ không đứng yên vô hạn. */
+const SESSION_LOAD_TIMEOUT_MS = 15_000;
 
 const AuthContext = createContext<AuthContextType | null>(null);
 
@@ -35,6 +40,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Chỉ phải chờ khi có token cần hỏi lại server; không có token thì biết ngay là chưa đăng nhập
   const [loading, setLoading] = useState(() => !!localStorage.getItem('giapha_token'));
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
   const retryRef = useRef<() => void>(() => {});
 
   // api.ts đã xoá token khỏi localStorage khi server báo phiên hết hiệu lực; bỏ nốt trạng thái
@@ -56,26 +62,49 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // api.ts tự đăng xuất); lỗi tạm thời (mất mạng, 502) thì GIỮ token, báo lỗi ra màn chờ và thử
     // lại thưa dần — xoá token ở đây sẽ đăng xuất oan cả các tab khác chỉ vì rớt mạng lúc mở trang.
     // Dừng khi phiên lại đổi tiếp.
+    let loadSeq = 0; // chỉ lần hỏi mới nhất được ghi kết quả
+
+    // Token đang lưu không còn là `expected`: kết quả của lần hỏi này bỏ đi. Nếu token đã bị XOÁ
+    // mà không qua logout() (code khác ghi thẳng localStorage) thì không còn ai gỡ màn chờ, nên
+    // đưa trạng thái về "chưa đăng nhập" ở đây. Còn token khác thì đã có lần hỏi riêng cho nó.
+    const superseded = (expected: string): boolean => {
+      const current = localStorage.getItem('giapha_token');
+      if (current === expected) return false;
+      if (current === null) { setToken(null); setUser(null); setLoading(false); setLoadError(null); }
+      return true;
+    };
+
     const loadUser = (expected: string, attempt: number) => {
       clearTimeout(retryTimer);
-      if (localStorage.getItem('giapha_token') !== expected) return;
-      api.get<User>('/auth/me')
+      const seq = ++loadSeq;
+      if (superseded(expected)) { setRetrying(false); return; }
+      const abort = new AbortController();
+      const timeout = setTimeout(() => abort.abort(), SESSION_LOAD_TIMEOUT_MS);
+      api.get<User>('/auth/me', abort.signal)
         .then(u => {
-          if (localStorage.getItem('giapha_token') !== expected) return;
+          if (seq !== loadSeq || superseded(expected)) return;
           setUser(u);
           setLoadError(null);
           setLoading(false);
         })
         .catch(err => {
-          if (localStorage.getItem('giapha_token') !== expected) return; // đã đăng xuất hoặc đổi phiên
+          if (seq !== loadSeq || superseded(expected)) return; // đã có lần hỏi mới hơn, đã đăng xuất hoặc đổi phiên
+          const timedOut = err instanceof DOMException && err.name === 'AbortError';
           console.error('[auth] Không tải được thông tin đăng nhập, sẽ thử lại', err);
-          setLoadError(err instanceof Error ? err.message : 'Không tải được thông tin đăng nhập');
+          setLoadError(timedOut ? 'Máy chủ phản hồi quá chậm'
+            : err instanceof Error ? err.message : 'Không tải được thông tin đăng nhập');
           retryTimer = setTimeout(() => loadUser(expected, attempt + 1), Math.min(2000 * 2 ** attempt, 30_000));
+        })
+        .finally(() => {
+          clearTimeout(timeout);
+          if (seq === loadSeq) setRetrying(false);
         });
     };
     retryRef.current = () => {
       const current = localStorage.getItem('giapha_token');
-      if (current) loadUser(current, 0);
+      if (!current) { superseded(''); return; } // token đã mất: về trạng thái chưa đăng nhập
+      setRetrying(true);
+      loadUser(current, 0);
     };
 
     const stored = localStorage.getItem('giapha_token');
@@ -98,7 +127,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       loadUser(next, 0);
     };
     window.addEventListener('storage', onStorage);
-    return () => { window.removeEventListener('storage', onStorage); clearTimeout(retryTimer); };
+    return () => { window.removeEventListener('storage', onStorage); clearTimeout(retryTimer); loadSeq += 1; };
   }, []);
 
   const login = (t: string, u: User) => {
@@ -122,7 +151,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const updateUser = (u: User) => setUser(u);
 
   return (
-    <AuthContext.Provider value={{ user, token, login, logout, updateUser, loading, loadError, retrySession }}>
+    <AuthContext.Provider value={{ user, token, login, logout, updateUser, loading, loadError, retrySession, retrying }}>
       {children}
     </AuthContext.Provider>
   );

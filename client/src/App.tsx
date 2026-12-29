@@ -22,7 +22,7 @@ import { SharedTree } from './pages/SharedTree';
  * nói rõ lý do và cho người dùng lối ra, thay vì quay mãi hoặc để trang trắng.
  */
 function SessionLoading() {
-  const { loadError, retrySession, logout } = useAuth();
+  const { loadError, retrySession, retrying, logout } = useAuth();
   return (
     <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-950 p-6">
       {loadError ? (
@@ -30,9 +30,9 @@ function SessionLoading() {
           <p className="text-gray-800 dark:text-gray-100 font-medium mb-1">Chưa tải được thông tin đăng nhập</p>
           <p className="text-gray-500 dark:text-gray-400 text-sm mb-5">{loadError}. Ứng dụng đang tự thử lại.</p>
           <div className="flex justify-center gap-2">
-            <button onClick={retrySession}
-              className="px-4 py-2.5 bg-amber-500 hover:bg-amber-600 text-white text-sm font-medium rounded-xl min-h-[44px] touch-manipulation">
-              Thử lại
+            <button onClick={retrySession} disabled={retrying}
+              className="px-4 py-2.5 bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-white text-sm font-medium rounded-xl min-h-[44px] touch-manipulation">
+              {retrying ? 'Đang thử lại…' : 'Thử lại'}
             </button>
             <button onClick={logout}
               className="px-4 py-2.5 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 text-sm font-medium rounded-xl min-h-[44px] touch-manipulation hover:bg-gray-100 dark:hover:bg-gray-800">
