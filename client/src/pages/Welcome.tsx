@@ -6,6 +6,8 @@ import { useAuth } from '../contexts/AuthContext';
 import { ThemeToggle } from '../components/ui/ThemeToggle';
 import { OwnPasswordField } from '../components/auth/OwnPasswordField';
 import { needsOwnPassword, ownPasswordReady, EMPTY_OWN_PASSWORD } from '../lib/ownPassword';
+import { ApiError } from '../lib/api';
+import { useToast } from '../components/ui/Toast';
 
 const FAMILY_NAME_MAX = 80; // khớp FAMILY_NAME_MAX của server (lib/families.ts)
 
@@ -31,6 +33,7 @@ function invitePathOf(pasted: string): string | null {
 export function Welcome() {
   const { user, logout, refreshSession, switchFamily, createFamily } = useAuth();
   const navigate = useNavigate();
+  const { showToast } = useToast();
   const [name, setName] = useState('');
   const [inviteLink, setInviteLink] = useState('');
   const [busy, setBusy] = useState<string | null>(null); // 'create' hoặc id gia đình đang mở
@@ -80,13 +83,24 @@ export function Welcome() {
     try {
       await createFamily(cleaned, sentPassword); // thành công thì trang tự tải lại
     } catch (err) {
+      const reason = err instanceof Error && err.message ? err.message : 'Chưa tạo được gia đình, hãy thử lại';
+      // Chỉ khi server TỪ CHỐI (4xx) mới chắc là chưa có gì được ghi
+      const refused = err instanceof ApiError && err.status >= 400 && err.status < 500;
       if (needsOwnPassword(err)) {
         setOwnPasswordNeeded(true);
         // Lần đầu bị đòi: ô đặt mật khẩu tự giải thích, không báo lỗi. Đã gửi mật khẩu mà vẫn bị
         // đòi (mật khẩu vừa bị đổi ở nơi khác) thì phải nói ra.
-        if (sentPassword) setError(err instanceof Error ? err.message : 'Chưa tạo được gia đình, hãy thử lại');
+        if (sentPassword) setError(reason);
+      } else if (sentPassword && !refused) {
+        // Mất mạng, quá giờ, 5xx sau khi đã gửi mật khẩu mới: server có thể đã tạo gia đình VÀ
+        // đổi mật khẩu, khi đó phiên này hết hiệu lực và lần bấm tiếp theo đưa về trang đăng
+        // nhập. Phải nói trước là dùng mật khẩu nào — bằng toast, vì nó còn đó sau khi chuyển trang.
+        console.error('[welcome] Chưa rõ gia đình đã được tạo và mật khẩu đã được đổi hay chưa', err);
+        const unknown = `Chưa rõ gia đình đã được tạo hay chưa (${reason}). Hãy thử lại; nếu bị đưa về trang đăng nhập thì mật khẩu đã được đổi: hãy đăng nhập bằng mật khẩu mới vừa đặt.`;
+        setError(unknown);
+        showToast(unknown, 'error');
       } else {
-        setError(err instanceof Error ? err.message : 'Chưa tạo được gia đình, hãy thử lại');
+        setError(reason);
       }
       setBusy(null);
     }

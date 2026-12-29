@@ -46,13 +46,14 @@ test('khởi động trên DB kiểu cũ: gom vào đúng một gia đình, có 
   assert.match(server.output(), /\[migration\] Đã gom dữ liệu cũ vào gia đình "Gia đình Ông Cả"/);
 });
 
-test('tài khoản do người khác tạo mà đã có mật khẩu thật được đánh dấu "mật khẩu người khác từng biết"', () => {
+test('tài khoản có mật khẩu mà người khác có thể từng biết được đánh dấu lúc thêm cột', () => {
   const db = server.openDb();
   try {
     const marked = (db.prepare('SELECT id FROM users WHERE password_known_by_other = 1 ORDER BY id').all() as { id: string }[]).map(u => u.id);
-    // da_nhan: hồ sơ do admin1 tạo, đã có mật khẩu thật. Hồ sơ chưa có đăng nhập (mật khẩu rỗng)
-    // và tài khoản tự đăng ký thì không.
-    assert.deepEqual(marked, ['da_nhan']);
+    // da_nhan: hồ sơ do admin1 tạo, đã có mật khẩu thật. admin1: token_version 3, tức mật khẩu đã
+    // từng được đổi hoặc đặt lại mà không còn biết bởi ai. Hồ sơ chưa có đăng nhập (mật khẩu
+    // rỗng), tài khoản Google/Facebook và tài khoản tự đăng ký chưa đổi mật khẩu lần nào thì không.
+    assert.deepEqual(marked, ['admin1', 'da_nhan']);
   } finally {
     db.close();
   }

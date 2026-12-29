@@ -125,14 +125,20 @@ if (!existingCols.includes('password_set_by_other')) {
 // gia đình (lib/passwords.ts), để mật khẩu người của gia đình cũ từng biết không mở được gia đình mới.
 if (!existingCols.includes('password_known_by_other')) {
   // Thêm cột và đánh dấu trong cùng một transaction (lý do như password_set_by_other ở trên).
-  // Tài khoản đang được nhắc đổi, và hồ sơ do người khác tạo mà đã có mật khẩu thật, đều tính.
-  db.transaction(() => {
+  // Lịch sử trước đây không được ghi lại, nên đánh dấu RỘNG: tài khoản đang được nhắc đổi, hồ sơ
+  // do người khác tạo mà đã có mật khẩu thật, và mọi tài khoản có token_version > 0. Số đó chỉ
+  // tăng khi quản trị viên đặt lại hoặc chủ tài khoản tự đổi mật khẩu; tài khoản được đặt lại rồi
+  // tự đổi (password_set_by_other đã về 0) không phân biệt được với tài khoản chỉ tự đổi, mà
+  // theo quy tắc mới thì tự đổi không xoá được dấu. Đánh dấu thừa chỉ làm người đó phải đặt mật
+  // khẩu mới khi vào / tạo một gia đình; đánh dấu thiếu là để sót đúng lỗ hổng cột này chặn.
+  const marked = db.transaction(() => {
     db.exec('ALTER TABLE users ADD COLUMN password_known_by_other INTEGER NOT NULL DEFAULT 0');
-    db.prepare(
+    return db.prepare(
       `UPDATE users SET password_known_by_other = 1
-       WHERE password LIKE '$2%' AND (password_set_by_other = 1 OR managed_by IS NOT NULL)`
-    ).run();
+       WHERE password LIKE '$2%' AND (password_set_by_other = 1 OR managed_by IS NOT NULL OR token_version > 0)`
+    ).run().changes;
   })();
+  if (marked > 0) console.log(`[db] ${marked} tài khoản có mật khẩu người khác có thể từng biết: sẽ phải đặt mật khẩu mới khi vào hoặc tạo một gia đình`);
 }
 addIfMissing('death_date', 'TEXT');
 
