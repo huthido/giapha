@@ -34,7 +34,10 @@ export function Profile() {
   // người tạo đúng trong trường hợp đó, và email khi ấy là địa chỉ nội bộ @family.internal.
   const isManagedByMe = !isMe && !!profile?.managed_by && profile.managed_by === me?.id
     && !!profile.email?.toLowerCase().endsWith('@family.internal');
-  const isEditable = isMe || isManagedByMe;
+  // Quản trị viên vẫn sửa được hồ sơ mình đã tạo sau khi nó có đăng nhập riêng (server cho phép
+  // admin sửa mọi hồ sơ); giữ nguyên nút sửa cho trường hợp này như trước.
+  const isMyProfileAsAdmin = !isMe && me?.role === 'admin' && !!profile?.managed_by && profile.managed_by === me.id;
+  const isEditable = isMe || isManagedByMe || isMyProfileAsAdmin;
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState<FormData>({ name: '', bio: '', date_of_birth: '', death_date: '', phone: '', address: '', gender: '', hometown: '', occupation: '' });

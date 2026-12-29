@@ -805,6 +805,8 @@ router.put('/relatives/:userId/credentials', verifyJWT, asyncHandler(async (req:
 
   const hashed = await bcrypt.hash(password, 10);
   db.prepare('UPDATE users SET email = ?, password = ? WHERE id = ?').run(email, hashed, target.id);
+  // Cây đang mở ở các tab khác phải tải lại để biết hồ sơ này đã có đăng nhập riêng (has_login)
+  _io?.emit('family:updated');
   res.json({ ok: true });
 }));
 

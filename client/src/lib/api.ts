@@ -43,7 +43,16 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
       : '';
     throw new Error(message || httpErrorMessage(res.status));
   }
-  return res.json();
+  try {
+    return await res.json() as T;
+  } catch (err) {
+    // Server đã nhận và trả lời thành công nhưng thân phản hồi không đọc được: mạng rớt giữa
+    // chừng, hoặc proxy/cổng wifi trả trang HTML. Thao tác có thể đã được thực hiện, nên
+    // nhắc người dùng tải lại để xem thay vì bấm lại.
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+    console.error(`[api] Không đọc được phản hồi (${options.method ?? 'GET'} ${path}, mã ${res.status})`, err);
+    throw new Error('Không đọc được phản hồi từ máy chủ, hãy tải lại trang để kiểm tra', { cause: err });
+  }
 }
 
 export const api = {
