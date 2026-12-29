@@ -3,6 +3,7 @@ import db from '../db/database';
 import { UserInputError } from './safe';
 import { FAMILY_SCOPED_TABLES } from '../db/family-guards';
 import { MANAGED_EMAIL_SUFFIX } from './relations';
+import { garageKeyOf } from '../middleware/upload';
 
 /**
  * Gia đình và tư cách thành viên. Mỗi tài khoản có thể ở nhiều gia đình; mọi dữ liệu (cây, bài
@@ -124,6 +125,8 @@ export interface DeletedFamily {
   name: string;
   /** Tên các file trong uploads/ cần xoá khỏi đĩa SAU khi transaction xong. */
   files: string[];
+  /** URL các ảnh của gia đình này lưu trên Garage, cần xoá ở đó SAU khi transaction xong. */
+  remoteUrls: string[];
   /** Số hồ sơ không có đăng nhập (chỉ tồn tại trên cây của gia đình này) bị xoá theo. */
   profiles: number;
 }
@@ -133,7 +136,8 @@ export interface DeletedFamily {
  * kiện, hội thoại, tin nhắn, thông báo, lời mời, link chia sẻ. Không hoàn tác được.
  *
  *  - Tài khoản có đăng nhập KHÔNG bị xoá: người chỉ ở gia đình này trở thành "chưa có gia đình"
- *    (tạo gia đình mới hoặc nhận lời mời khác); ảnh đại diện của họ còn nguyên.
+ *    (tạo gia đình mới hoặc nhận lời mời khác); ảnh đại diện, ảnh bìa của họ còn nguyên — kể cả
+ *    ảnh có từ trước khi tách gia đình, vốn được ghi nhận cho cả gia đình đầu tiên lẫn chủ ảnh.
  *  - Hồ sơ không có đăng nhập (người thân được tạo trên cây) mà chỉ ở gia đình này thì bị xoá
  *    theo: ngoài cây của gia đình này chúng không tồn tại ở đâu khác và không ai mở lại được.
  *
@@ -151,14 +155,42 @@ export const deleteFamily = db.transaction((familyId: string, expectedName: stri
        AND NOT EXISTS (SELECT 1 FROM family_members o WHERE o.user_id = u.id AND o.family_id != ?)`
   ).all(familyId, MANAGED_EMAIL_SUFFIX, familyId) as { id: string }[]).map(r => r.id);
 
-  const files = (db.prepare('SELECT filename FROM uploads WHERE family_id = ?').all(familyId) as { filename: string }[])
-    .map(r => r.filename);
+  // File của gia đình KHÔNG có chủ (ảnh bài viết, album, tin nhắn) thì xoá. File có chủ là ảnh
+  // đại diện / ảnh bìa của một người: chỉ xoá khi chính người đó bị xoá theo (hồ sơ không có
+  // đăng nhập); còn lại giữ file, chỉ gỡ khỏi gia đình này.
+  const files = (db.prepare('SELECT filename FROM uploads WHERE family_id = ? AND owner_user_id IS NULL')
+    .all(familyId) as { filename: string }[]).map(r => r.filename);
   const filesOfProfile = db.prepare('SELECT filename FROM uploads WHERE owner_user_id = ?');
   for (const id of profiles) {
     for (const row of filesOfProfile.all(id) as { filename: string }[]) files.push(row.filename);
   }
 
-  db.prepare('DELETE FROM uploads WHERE family_id = ?').run(familyId);
+  // Ảnh lưu trên Garage không có dòng nào trong `uploads`: gom URL từ chính nội dung sắp bị xoá
+  const remote = new Set<string>();
+  const addRemote = (value: unknown): void => { if (garageKeyOf(value)) remote.add(value as string); };
+  const addMediaJson = (json: string | null): void => {
+    let list: unknown;
+    try { list = JSON.parse(json ?? '[]'); } catch { return; }
+    if (Array.isArray(list)) list.forEach(addRemote);
+  };
+  const column = <T>(sql: string, ...params: unknown[]): T[] => db.prepare(sql).pluck().all(...params) as T[];
+  column<string | null>('SELECT media FROM posts WHERE family_id = ?', familyId).forEach(addMediaJson);
+  column<string | null>(
+    'SELECT m.media FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE c.family_id = ?', familyId,
+  ).forEach(addMediaJson);
+  column<string | null>(
+    'SELECT p.url FROM photos p JOIN albums a ON a.id = p.album_id WHERE a.family_id = ?', familyId,
+  ).forEach(addRemote);
+  column<string | null>('SELECT cover_url FROM albums WHERE family_id = ?', familyId).forEach(addRemote);
+  column<string | null>('SELECT avatar FROM conversations WHERE family_id = ?', familyId).forEach(addRemote);
+  const profileImages = db.prepare('SELECT avatar, cover_photo FROM users WHERE id = ?');
+  for (const id of profiles) {
+    const row = profileImages.get(id) as { avatar: string | null; cover_photo: string | null } | undefined;
+    addRemote(row?.avatar); addRemote(row?.cover_photo);
+  }
+
+  db.prepare('DELETE FROM uploads WHERE family_id = ? AND owner_user_id IS NULL').run(familyId);
+  db.prepare('UPDATE uploads SET family_id = NULL WHERE family_id = ?').run(familyId);
   // Bảng calls (lịch sử cuộc gọi) không có khoá ngoại tới hội thoại nên không tự đi theo
   db.prepare('DELETE FROM calls WHERE conversation_id IN (SELECT id FROM conversations WHERE family_id = ?)').run(familyId);
   // Khoá ngoại `family_id ... ON DELETE CASCADE` xoá mọi bảng theo gia đình; bảng con (bình luận,
@@ -178,5 +210,18 @@ export const deleteFamily = db.transaction((familyId: string, expectedName: stri
     const left = (db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE family_id = ?`).get(familyId) as { n: number }).n;
     if (left !== 0) throw new Error(`Xoá gia đình ${familyId}: bảng ${table} còn ${left} dòng`);
   }
-  return { name: family.name, files, profiles: profiles.length };
+  // Chỉ xoá trên Garage những ảnh không còn dòng nào khác trỏ tới (gia đình khác, người còn tài khoản)
+  if (remote.size) {
+    const keep = (value: unknown): void => { if (typeof value === 'string') remote.delete(value); };
+    const keepMediaJson = (json: string | null): void => {
+      try { const list: unknown = JSON.parse(json ?? '[]'); if (Array.isArray(list)) list.forEach(keep); } catch { /* không phải JSON: không trỏ tới ảnh nào */ }
+    };
+    column<string | null>('SELECT media FROM posts').forEach(keepMediaJson);
+    column<string | null>('SELECT media FROM messages').forEach(keepMediaJson);
+    for (const sql of [
+      'SELECT url FROM photos', 'SELECT cover_url FROM albums', 'SELECT avatar FROM conversations',
+      'SELECT avatar FROM users', 'SELECT cover_photo FROM users',
+    ]) column<string | null>(sql).forEach(keep);
+  }
+  return { name: family.name, files, remoteUrls: [...remote], profiles: profiles.length };
 });

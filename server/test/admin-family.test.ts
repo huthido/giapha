@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'fs';
 import path from 'path';
 import sharp from 'sharp';
-import { startServer, register, joinByInvite, switchFamily, call, TestServer, Registered } from './helpers/harness';
+import { startServer, register, joinByInvite, switchFamily, call, writeDb, TestServer, Registered } from './helpers/harness';
 import { startSideApp, SideApp } from './helpers/side-app';
 import {
   buildWorld, expectStatus, assertNoLeak, expectFamilyUntouched, peopleOf, World, A_MARK, B_MARK,
@@ -181,6 +181,9 @@ describe('quản trị máy chủ', () => {
     const relativeFile = path.join(server.uploadDir, path.basename(relativeAvatar.body.url));
     const avatar = await expectStatus(server, 200, 'POST', `/api/users/${w.B.member.id}/avatar`, { as: w.B.member, form: imageForm('avatar') });
     const avatarFile = path.join(server.uploadDir, path.basename(avatar.body.url));
+    // Ảnh đại diện có từ trước khi tách gia đình được migration ghi nhận cho CẢ gia đình đầu tiên
+    // lẫn chủ ảnh: dựng lại đúng tình huống đó cho ảnh của một người còn tài khoản.
+    writeDb(server, db => db.prepare('UPDATE uploads SET family_id = ? WHERE filename = ?').run(w.B.family.id, path.basename(avatarFile)));
     // A cũng có một hồ sơ không có đăng nhập: phải còn nguyên
     const relativeA = await expectStatus(server, 201, 'POST', '/api/family/relatives', {
       as: w.A.member, body: { name: `Cụ cố ${A_MARK}`, relation_type: 'cha' },
@@ -227,6 +230,10 @@ describe('quản trị máy chủ', () => {
     assert.equal(one<{ n: number }>('SELECT COUNT(*) AS n FROM users WHERE id = ?', relative.body.user_id).n, 0);
     assert.equal(one<{ n: number }>('SELECT COUNT(*) AS n FROM users WHERE id = ?', relativeA.body.user_id).n, 1);
     assert.ok(fs.existsSync(avatarFile), 'ảnh đại diện của người còn tài khoản đã bị xoá');
+    assert.deepEqual(
+      { ...one<object>('SELECT family_id, owner_user_id FROM uploads WHERE filename = ?', path.basename(avatarFile)) },
+      { family_id: null, owner_user_id: w.B.member.id },
+    );
 
     // người chỉ ở B: đăng nhập được, không còn gia đình nào; token cũ không mở được gì
     const login = await expectStatus(server, 200, 'POST', '/api/auth/login', {

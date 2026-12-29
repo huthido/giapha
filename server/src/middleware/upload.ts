@@ -25,9 +25,23 @@ const s3 = garageEnabled
     })
   : null;
 
+const garageBase = (): string => (GARAGE_PUBLIC_URL || `${GARAGE_ENDPOINT}/${GARAGE_BUCKET}`).replace(/\/$/, '');
+
 function garagePublicUrl(key: string): string {
-  const base = GARAGE_PUBLIC_URL || `${GARAGE_ENDPOINT}/${GARAGE_BUCKET}`;
-  return `${base.replace(/\/$/, '')}/${key}`;
+  return `${garageBase()}/${key}`;
+}
+
+/**
+ * Tên object trên Garage của một URL do CHÍNH server này cấp (`<địa chỉ công khai>/<uuid>.webp`);
+ * null với mọi URL khác (video YouTube trong bài viết, ảnh đại diện từ Google/Facebook, URL lưu
+ * trên đĩa) và khi Garage không được cấu hình. Chỉ những URL này mới được phép xoá trên Garage.
+ */
+export function garageKeyOf(url: unknown): string | null {
+  if (!garageEnabled || typeof url !== 'string') return null;
+  const prefix = `${garageBase()}/`;
+  if (!url.startsWith(prefix)) return null;
+  const key = url.slice(prefix.length);
+  return /^[A-Za-z0-9._-]+$/.test(key) && key !== '.' && key !== '..' ? key : null;
 }
 
 // ── Multer — nhận file vào disk tạm ─────────────────────────────────────────
@@ -94,17 +108,17 @@ export async function processImage(tmpPath: string, preset: ImagePreset): Promis
       .webp({ quality: q })
       .toBuffer();
   } catch (err) {
-    // File tạm còn đó mà sharp không đọc được: ảnh hỏng / không đúng định dạng → lỗi của người
-    // gửi (400, thông báo dễ hiểu). File tạm đã mất thì là lỗi phía server: ném nguyên lỗi để
-    // error handler chung ghi log và trả 500.
-    const badImage = fs.existsSync(tmpPath);
+    // Chỉ lỗi GIẢI MÃ ảnh (file hỏng, không đúng định dạng, quá lớn) mới là lỗi của người gửi
+    // (400, thông báo dễ hiểu). Mọi lỗi khác (hết bộ nhớ, hết file descriptor, không có quyền đọc,
+    // file tạm biến mất) là lỗi phía server: ném nguyên để error handler chung ghi log và trả 500.
+    const badImage = fs.existsSync(tmpPath) && BAD_IMAGE.test((err as Error)?.message ?? '');
     removeQuietly(tmpPath);
     if (!badImage) throw err;
     console.warn('[upload] ảnh không đọc được:', (err as Error).message);
     throw new UserInputError('Có ảnh không đọc được hoặc không đúng định dạng');
   }
 
-  fs.unlinkSync(tmpPath); // xóa file .tmp dù upload local hay Garage
+  removeQuietly(tmpPath); // xóa file .tmp dù upload local hay Garage
 
   if (garageEnabled && s3) {
     await s3.send(new PutObjectCommand({
@@ -117,9 +131,17 @@ export async function processImage(tmpPath: string, preset: ImagePreset): Promis
   }
 
   // Fallback: lưu disk
-  fs.writeFileSync(outPath, webpBuffer);
+  try {
+    fs.writeFileSync(outPath, webpBuffer);
+  } catch (err) {
+    removeQuietly(outPath); // đĩa đầy giữa chừng: không để lại file cụt
+    throw err;
+  }
   return `/uploads/${key}`;
 }
+
+/** Thông báo của sharp / libvips khi dữ liệu ảnh không giải mã được. */
+const BAD_IMAGE = /unsupported image format|corrupt|premature end|truncated|exceeds pixel limit|bad seek|not a known file format|invalid (?:image|png|jpeg|gif|webp)/i;
 
 function removeQuietly(filePath: string): void {
   try {
@@ -131,38 +153,50 @@ function removeQuietly(filePath: string): void {
 
 /**
  * Bỏ các ảnh ĐÃ xử lý xong (URL do processImage trả về) khi rốt cuộc chúng không được dùng: một
- * ảnh khác trong cùng lô bị lỗi, hoặc nơi nhận (album…) đã biến mất trong lúc xử lý. Không ném
- * lỗi: đây là dọn dẹp, lỗi dọn chỉ ghi log.
+ * ảnh khác trong cùng lô bị lỗi, nơi nhận (album…) đã biến mất trong lúc xử lý, hoặc cả gia đình
+ * bị xoá. URL không phải của server này (xem garageKeyOf) bị bỏ qua. Không ném lỗi: đây là dọn
+ * dẹp; mỗi lần xoá không được ghi log và được đếm vào số trả về.
  */
-export async function discardProcessed(urls: readonly string[]): Promise<void> {
+export async function discardProcessed(urls: readonly string[]): Promise<{ removed: number; failed: number }> {
+  let removed = 0;
+  let failed = 0;
   for (const url of urls) {
     if (url.startsWith('/uploads/')) {
       removeQuietly(path.join(UPLOAD_DIR, path.basename(url)));
-    } else if (garageEnabled && s3) {
-      const key = url.slice(url.lastIndexOf('/') + 1);
-      try {
-        await s3.send(new DeleteObjectCommand({ Bucket: GARAGE_BUCKET, Key: key }));
-      } catch (err) {
-        console.warn(`[upload] không xoá được ${key} trên Garage:`, (err as Error).message);
-      }
+      removed++;
+      continue;
+    }
+    const key = garageKeyOf(url);
+    if (!key || !s3) continue;
+    try {
+      await s3.send(new DeleteObjectCommand({ Bucket: GARAGE_BUCKET, Key: key }));
+      removed++;
+    } catch (err) {
+      failed++;
+      console.warn(`[upload] không xoá được ${key} trên Garage:`, (err as Error).message);
     }
   }
+  return { removed, failed };
 }
 
 /**
  * Xử lý nhiều file cùng lúc: được cả lô hoặc không được gì. Một ảnh lỗi thì các file tạm còn lại
  * và các ảnh đã xử lý xong của lô đó bị xoá (không để lại file không ai trỏ tới), rồi ném lại lỗi
- * đầu tiên: ảnh hỏng → UserInputError (400); lỗi khác (đĩa đầy, Garage ngừng chạy) → 500 có log.
+ * (ưu tiên lỗi máy chủ để sự cố hạ tầng không bị che sau một câu "ảnh hỏng"): ảnh hỏng →
+ * UserInputError (400); lỗi khác (đĩa đầy, Garage ngừng chạy) → 500 có log. Mọi lỗi của lô đều
+ * được ghi log ở đây, vì chỉ một lỗi được ném ra.
  */
 export async function processFiles(
   files: Express.Multer.File[],
   preset: ImagePreset,
 ): Promise<string[]> {
   const results = await Promise.allSettled(files.map(f => processImage(f.path, preset)));
-  const failure = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
-  if (!failure) return results.map(r => (r as PromiseFulfilledResult<string>).value);
+  const failures = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (!failures.length) return results.map(r => (r as PromiseFulfilledResult<string>).value);
 
   for (const file of files) removeQuietly(file.path);
   await discardProcessed(results.flatMap(r => (r.status === 'fulfilled' ? [r.value] : [])));
-  throw failure.reason;
+  const serverFailures = failures.filter(f => !(f.reason instanceof UserInputError));
+  for (const f of serverFailures) console.error('[upload] xử lý ảnh thất bại:', f.reason);
+  throw (serverFailures[0] ?? failures[0]).reason;
 }

@@ -5,6 +5,7 @@ import { asyncHandler } from '../lib/safe';
 import { confirmOwnIdentity, passwordLimiter } from '../lib/passwords';
 import { deleteFamily } from '../lib/families';
 import { removeUploadFiles } from '../lib/uploads';
+import { discardProcessed } from '../middleware/upload';
 import { disconnectFamily } from '../socket/rooms';
 
 /**
@@ -52,9 +53,20 @@ router.delete('/families/:id', requireServerAdmin, passwordLimiter, asyncHandler
   const files = removeUploadFiles(deleted.files);
   console.log(
     `[server-admin] ${req.userId} đã xoá gia đình ${familyId}: ${deleted.profiles} hồ sơ không có đăng nhập, `
-    + `${files.removed} file đã xoá, ${files.failed} file không xoá được`,
+    + `${files.removed} file đã xoá, ${files.failed} file không xoá được, ${deleted.remoteUrls.length} ảnh trên Garage chờ xoá`,
   );
-  res.json({ ok: true, removed_profiles: deleted.profiles, removed_files: files.removed, files_not_removed: files.failed });
+  // Ảnh trên Garage có thể tới hàng nghìn, xoá từng cái một: không bắt yêu cầu này chờ. Kết quả
+  // (kể cả số ảnh KHÔNG xoá được) nằm trong log máy chủ; discardProcessed không ném lỗi.
+  if (deleted.remoteUrls.length) {
+    void discardProcessed(deleted.remoteUrls).then(({ removed, failed }) => {
+      const report = `[server-admin] gia đình ${familyId}: đã xoá ${removed} ảnh trên Garage, ${failed} ảnh không xoá được`;
+      if (failed) console.error(report); else console.log(report);
+    });
+  }
+  res.json({
+    ok: true, removed_profiles: deleted.profiles, removed_files: files.removed, files_not_removed: files.failed,
+    remote_files_queued: deleted.remoteUrls.length,
+  });
 }));
 
 export default router;
