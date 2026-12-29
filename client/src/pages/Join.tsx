@@ -175,6 +175,13 @@ export function Join() {
             {retryable ? 'Chưa tải được lời mời' : 'Lời mời không hợp lệ'}
           </h2>
           <p className="text-gray-500 dark:text-gray-400 text-sm mb-6">{previewFailure?.message ?? 'Lỗi tải lời mời'}</p>
+          {/* Người vừa bị từ chối đăng nhập Google/Facebook rồi quay về đây: lời mời hỏng không được
+              che mất lý do đăng nhập thất bại, vì trang này là nơi duy nhất còn giữ lời nhắc đó */}
+          {oauthNotice && (
+            <p className="mb-6 px-4 py-3 rounded-xl text-sm text-left bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200">
+              {oauthNotice}
+            </p>
+          )}
           <div className="flex flex-wrap justify-center gap-2">
             {retryable && (
               <button onClick={retryPreview}

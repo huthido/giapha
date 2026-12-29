@@ -45,8 +45,23 @@ type ExistingLogin = 'password' | OAuthProvider | 'other';
  * họ vẫn dùng; route báo cho họ biết đó là cách nào.
  */
 class EmailInUseError extends Error {
-  constructor(readonly existingUserId: string, readonly existingLogin: ExistingLogin) {
+  constructor(
+    readonly existingUserId: string,
+    readonly existingLogin: ExistingLogin,
+    /** Nhà cung cấp của lần đăng nhập vừa bị từ chối. */
+    readonly attemptedProvider: OAuthProvider,
+  ) {
     super('Email đã thuộc về một tài khoản khác');
+  }
+
+  /**
+   * Giá trị `via` gửi cho trang đăng nhập. Tài khoản giữ email đăng nhập bằng CHÍNH nhà cung cấp
+   * vừa dùng nhưng nối với một tài khoản khác bên đó (tài khoản Google/Facebook bị xoá rồi lập lại
+   * cùng email, hoặc mã theo ứng dụng đã đổi): bảo "hãy chọn Google" thì người dùng làm lại đúng
+   * việc vừa làm và bị từ chối mãi, nên phải báo bằng một mã riêng.
+   */
+  get via(): string {
+    return this.existingLogin === this.attemptedProvider ? `${this.attemptedProvider}_other` : this.existingLogin;
   }
 }
 
@@ -75,7 +90,7 @@ function findOrCreate(opts: {
         : existing.google_id ? 'google'
         : existing.facebook_id ? 'facebook'
         : 'other';
-      throw new EmailInUseError(existing.id, existingLogin);
+      throw new EmailInUseError(existing.id, existingLogin, provider);
     }
   }
 
@@ -256,8 +271,10 @@ function oauthError(err: unknown, req: Request, res: Response, next: NextFunctio
   if (err instanceof EmailInUseError) {
     // Không phải sự cố: người dùng cần biết phải đăng nhập bằng cách nào. Chỉ đưa mã lên địa chỉ,
     // không đưa email.
-    console.log(`[oauth] Từ chối nối theo email: tài khoản ${err.existingUserId} đang giữ email này (đăng nhập bằng ${err.existingLogin})`);
-    res.redirect(`${CLIENT_ORIGIN}/login?error=email_in_use&via=${err.existingLogin}`);
+    console.log(`[oauth] Từ chối nối theo email: lần đăng nhập bằng ${err.attemptedProvider} mang email của tài khoản `
+      + `${err.existingUserId} (tài khoản đó đăng nhập bằng ${err.existingLogin}`
+      + `${err.existingLogin === err.attemptedProvider ? ', nối với một tài khoản KHÁC bên nhà cung cấp này' : ''})`);
+    res.redirect(`${CLIENT_ORIGIN}/login?error=email_in_use&via=${err.via}`);
     return;
   }
   console.error(`[oauth] Đăng nhập qua mạng xã hội gặp lỗi (${req.method} ${req.path})`, err);
