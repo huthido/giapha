@@ -7,6 +7,10 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import Database, { Database as Db } from 'better-sqlite3';
 import { io, Socket } from 'socket.io-client';
+import jwt from 'jsonwebtoken';
+import { migrateFamilies } from '../../src/db/migrate-families';
+import { installFamilyGuards } from '../../src/db/family-guards';
+import { buildLegacyDb } from './legacy';
 
 /**
  * Bộ thử chạy SERVER THẬT trong một tiến trình con: thư mục làm việc là một thư mục tạm (DB ở
@@ -19,7 +23,8 @@ const SERVER_ROOT = path.resolve(__dirname, '..', '..');
 const ENTRY = path.join(SERVER_ROOT, 'src', 'index.ts');
 const TSX_LOADER = pathToFileURL(require.resolve('tsx')).href;
 
-const START_TIMEOUT_MS = 30_000;
+// Rộng rãi: máy đang chạy nhiều việc khác thì riêng tsx biên dịch server đã mất hàng chục giây
+const START_TIMEOUT_MS = 120_000;
 const STOP_TIMEOUT_MS = 10_000;
 
 export interface TestServer {
@@ -43,8 +48,12 @@ export interface TestServer {
   serverErrors: string[];
 }
 
-/** Dòng log cho thấy server gặp lỗi mà không route nào xử lý. */
-const UNHANDLED_LOG = /\[unhandledRejection\]|\[uncaughtException\]|\[error\] |\[socket\] lỗi/;
+/**
+ * Dòng log cho thấy server gặp lỗi ngoài dự kiến, kể cả lỗi nó tự bắt rồi KHÔNG trả 5xx (socket
+ * chat trả { ok: false }, OAuth chuyển hướng). Trigger chặn nổ (family_guard) hay lỗi SQL
+ * (SqliteError) luôn là lỗi lập trình, dù ai bắt.
+ */
+const UNHANDLED_LOG = /\[unhandledRejection\]|\[uncaughtException\]|\[error\] |\[socket\] lỗi|\[chat\] không|\[oauth\].*gặp lỗi|family_guard|SqliteError/;
 
 const hasExited = (child: ChildProcess): boolean => child.exitCode !== null || child.signalCode !== null;
 
@@ -67,11 +76,14 @@ async function freePort(): Promise<number> {
   return port;
 }
 
+/** Bí mật ký JWT của server thử (giả). Bộ thử dùng nó để tự ký token khi cần thử token lạ. */
+export const TEST_JWT_SECRET = 'bi-mat-gia-chi-dung-cho-bo-thu';
+
 function testEnv(port: number): NodeJS.ProcessEnv {
   return {
     ...process.env,
     PORT: String(port),
-    JWT_SECRET: 'bi-mat-gia-chi-dung-cho-bo-thu',
+    JWT_SECRET: TEST_JWT_SECRET,
     SESSION_SECRET: 'bi-mat-phien-gia-chi-dung-cho-bo-thu',
     CLIENT_ORIGIN: 'http://localhost:5101',
     SERVER_BASE: `http://127.0.0.1:${port}`,
@@ -114,10 +126,32 @@ async function waitUntilHealthy(url: string, child: ChildProcess, output: () => 
 }
 
 /**
- * Khởi động một server thử. `prepare` chạy sau khi tạo thư mục tạm và TRƯỚC khi server chạy, để
- * đặt sẵn một DB kiểu cũ vào `<dir>/data/giapha.db` khi cần thử migration.
+ * Đặt sẵn vào `<dir>/data/giapha.db` một DB trống đã ở cấu trúc nhiều gia đình (cấu trúc cũ →
+ * migrateFamilies → trigger chặn).
+ *
+ * TẠM THỜI: server chưa tự chạy migration này lúc khởi động (việc nối vào db/database.ts chờ
+ * nhánh sao lưu được gộp vào main). Khi đã nối, bỏ hàm này khỏi giá trị mặc định của startServer:
+ * server tự đưa một DB mới tinh về đúng cấu trúc.
  */
-export async function startServer(prepare?: (dir: string) => void | Promise<void>): Promise<TestServer> {
+export function prepareMigratedDb(dir: string): void {
+  const legacy = buildLegacyDb(dir, { empty: true });
+  const db = new Database(legacy.dbPath);
+  try {
+    db.pragma('foreign_keys = ON');
+    migrateFamilies(db, { backupDir: legacy.backupDir, uploadDir: legacy.uploadDir, log: () => undefined });
+    installFamilyGuards(db);
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Khởi động một server thử. `prepare` chạy sau khi tạo thư mục tạm và TRƯỚC khi server chạy, để
+ * đặt sẵn một DB vào `<dir>/data/giapha.db` (mặc định: DB trống ở cấu trúc nhiều gia đình).
+ */
+export async function startServer(
+  prepare: (dir: string) => void | Promise<void> = prepareMigratedDb,
+): Promise<TestServer> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'giapha-thu-'));
   const dbPath = path.join(dir, 'data', 'giapha.db');
   const uploadDir = path.join(dir, 'uploads');
@@ -128,7 +162,7 @@ export async function startServer(prepare?: (dir: string) => void | Promise<void
   const output = () => chunks.join('');
 
   try {
-    if (prepare) await prepare(dir);
+    await prepare(dir);
     const port = await freePort();
     const url = `http://127.0.0.1:${port}`;
     child = spawn(process.execPath, ['--import', TSX_LOADER, ENTRY], {
@@ -143,13 +177,19 @@ export async function startServer(prepare?: (dir: string) => void | Promise<void
 
     const serverErrors: string[] = [];
     const stop = async (options: { allowServerErrors?: boolean } = {}): Promise<void> => {
+      // Ghi lại TRƯỚC khi dừng: server tự thoát giữa phép thử (ngoại lệ không ai bắt làm sập tiến
+      // trình) thì không để lại dòng log nào có tiền tố nhận ra được, chỉ có mã thoát.
+      const diedOnItsOwn = hasExited(running)
+        ? `server đã tự thoát (mã ${running.exitCode}, tín hiệu ${running.signalCode})`
+        : null;
       await terminate(running);
       removeDir();
       if (options.allowServerErrors) return;
       const logged = output().split('\n').filter(line => UNHANDLED_LOG.test(line));
-      if (serverErrors.length || logged.length) {
+      if (diedOnItsOwn || serverErrors.length || logged.length) {
         throw new Error(
-          `Server thử đã gặp lỗi máy chủ trong lúc chạy (${serverErrors.length} phản hồi 5xx, ${logged.length} dòng lỗi):\n` +
+          `Server thử đã gặp lỗi máy chủ trong lúc chạy (${serverErrors.length} phản hồi 5xx, ${logged.length} dòng lỗi` +
+          `${diedOnItsOwn ? `, ${diedOnItsOwn}` : ''}):\n` +
           [...serverErrors, ...logged].slice(0, 20).join('\n') + `\n--- log của server ---\n${output().slice(-8000)}`
         );
       }
@@ -242,6 +282,83 @@ export async function register(server: TestServer, name: string): Promise<Regist
     throw new Error(`Đăng ký "${name}" trả ${res.status}: ${res.text}\n--- log của server ---\n${server.output().slice(-4000)}`);
   }
   return { id: res.body.user.id, token: res.body.token, ip, email, password, name };
+}
+
+/** Đăng nhập lại bằng email + mật khẩu: token mới, mở gia đình mặc định của người đó. */
+export async function login(server: TestServer, who: Registered): Promise<Registered> {
+  const res = await call(server, 'POST', '/api/auth/login', {
+    body: { email: who.email, password: who.password },
+    headers: { 'X-Forwarded-For': who.ip },
+  });
+  if (res.status !== 200) throw new Error(`Đăng nhập "${who.name}" trả ${res.status}: ${res.text}`);
+  return { ...who, token: res.body.token };
+}
+
+// ── Gia đình ─────────────────────────────────────────────────────────────────
+
+export interface TestFamily { id: string; name: string }
+
+/**
+ * Tạo một gia đình với `founder` là admin, trả về gia đình và token MỚI của founder (mở gia đình đó).
+ *
+ * TẠM THỜI ghi thẳng vào DB: route POST /api/families đã viết nhưng chưa được gắn vào index.ts
+ * (file đó đang chờ nhánh sao lưu). Khi đã gắn, đổi hàm này sang gọi route.
+ */
+export async function createFamily(
+  server: TestServer, founder: Registered, name: string,
+): Promise<{ family: TestFamily; founder: Registered }> {
+  const id = `fam-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Math.random().toString(36).slice(2, 8)}`;
+  const db = new Database(server.dbPath, { fileMustExist: true });
+  try {
+    db.pragma('foreign_keys = ON');
+    db.transaction(() => {
+      db.prepare('INSERT INTO families (id, name, created_by) VALUES (?, ?, ?)').run(id, name, founder.id);
+      db.prepare(`INSERT INTO family_members (family_id, user_id, role) VALUES (?, ?, 'admin')`).run(id, founder.id);
+      db.prepare(
+        'INSERT INTO family_nodes (id, family_id, user_id, generation, pos_x, pos_y) VALUES (?, ?, ?, 0, 400, 100)'
+      ).run(`node-${id}-${founder.id}`, id, founder.id);
+    })();
+  } finally {
+    db.close();
+  }
+  return { family: { id, name }, founder: await switchFamily(server, founder, id) };
+}
+
+/** Đổi gia đình đang mở: trả về cùng người đó với token của gia đình `familyId`. */
+export async function switchFamily(server: TestServer, who: Registered, familyId: string): Promise<Registered> {
+  const res = await call(server, 'POST', '/api/auth/switch-family', { as: who, body: { family_id: familyId } });
+  if (res.status !== 200) throw new Error(`"${who.name}" chuyển sang gia đình ${familyId} trả ${res.status}: ${res.text}`);
+  return { ...who, token: res.body.token };
+}
+
+/**
+ * Đưa `newcomer` vào gia đình đang mở của `inviter` bằng đúng đường người dùng thật đi: link mời.
+ * Trả về newcomer với token của gia đình đó.
+ */
+export async function joinByInvite(
+  server: TestServer, inviter: Registered, newcomer: Registered, relationType?: string,
+): Promise<Registered> {
+  const created = await call(server, 'POST', '/api/invites', { as: inviter, body: { relation_type: relationType } });
+  if (created.status !== 201) throw new Error(`"${inviter.name}" tạo lời mời trả ${created.status}: ${created.text}`);
+  const accepted = await call(server, 'POST', `/api/invites/accept/${created.body.token}`, { as: newcomer });
+  if (accepted.status !== 200) throw new Error(`"${newcomer.name}" nhận lời mời trả ${accepted.status}: ${accepted.text}`);
+  return { ...newcomer, token: accepted.body.token };
+}
+
+/** Ký một token bằng bí mật của server thử, với nội dung tuỳ ý (token kiểu cũ, token nêu gia đình lạ…). */
+export function forgeToken(payload: Record<string, unknown>): string {
+  return jwt.sign(payload, TEST_JWT_SECRET, { expiresIn: '1h' });
+}
+
+/** Chạy `fn` với một kết nối GHI vào DB của server thử (để dựng tình huống không có route nào tạo ra). */
+export function writeDb<T>(server: TestServer, fn: (db: Db) => T): T {
+  const db = new Database(server.dbPath, { fileMustExist: true });
+  try {
+    db.pragma('foreign_keys = ON');
+    return fn(db);
+  } finally {
+    db.close();
+  }
 }
 
 // ── Socket ───────────────────────────────────────────────────────────────────

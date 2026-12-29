@@ -4,12 +4,19 @@ import { v4 as uuidv4 } from 'uuid';
 import rateLimit from 'express-rate-limit';
 import type { Server } from 'socket.io';
 import db from '../db/database';
-import { signJWT, verifyJWT, requireAdmin, isAdmin, AuthRequest } from '../middleware/auth';
+import { signJWT, verifyJWT, requireAdmin, isAdmin, currentFamily, AuthRequest } from '../middleware/auth';
 import { asyncHandler } from '../lib/safe';
 import { isManagedEmail } from '../lib/relations';
 import { hasPasswordLogin, passwordLimiter, confirmOwnIdentity } from '../lib/passwords';
+import { defaultFamilyOf, isFamilyMember, rememberFamily, sessionFamilyFields } from '../lib/families';
 
 const router = Router();
+
+/**
+ * Cột hồ sơ của chính người đăng nhập trả về cho client. KHÔNG có `role` (vai trò nay tính theo
+ * gia đình, lấy từ sessionFamilyFields) và không có cột nội bộ nào (mật khẩu, token_version…).
+ */
+const PUBLIC_SELF_COLUMNS = 'id, name, email, avatar, bio, date_of_birth, phone, address, cover_photo';
 
 let _io: Server | null = null;
 export function setAuthIO(io: Server) { _io = io; }
@@ -63,13 +70,14 @@ router.post('/register', authLimiter, asyncHandler(async (req: Request, res: Res
   }
   const hashed = await bcrypt.hash(password, 10);
   const id = uuidv4();
-  // The very first registered account becomes the family-tree admin.
-  const userCount = (db.prepare('SELECT COUNT(*) as n FROM users').get() as { n: number }).n;
-  const role = userCount === 0 ? 'admin' : 'member';
+  // Tài khoản mới chưa thuộc gia đình nào: sau đó họ tạo gia đình (thành admin của gia đình đó)
+  // hoặc mở link mời. Riêng tài khoản ĐẦU TIÊN của một máy chủ còn trống là quản trị máy chủ;
+  // điều kiện nằm ngay trong câu INSERT nên hai lượt đăng ký song song không cùng được quyền này.
   try {
     db.prepare(
-      'INSERT INTO users (id, name, email, password, role) VALUES (?, ?, ?, ?, ?)'
-    ).run(id, name, email, hashed, role);
+      `INSERT INTO users (id, name, email, password, role, is_server_admin)
+       VALUES (?, ?, ?, ?, 'member', CASE WHEN EXISTS (SELECT 1 FROM users) THEN 0 ELSE 1 END)`
+    ).run(id, name, email, hashed);
   } catch (err) {
     // Hai yêu cầu đăng ký cùng email chạy song song: cái sau vướng UNIQUE
     if ((err as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE') {
@@ -79,14 +87,12 @@ router.post('/register', authLimiter, asyncHandler(async (req: Request, res: Res
     throw err;
   }
 
-  const nodeId = uuidv4();
-  db.prepare(
-    'INSERT INTO family_nodes (id, user_id, generation, pos_x, pos_y) VALUES (?, ?, 0, 400, 100)'
-  ).run(nodeId, id);
-
   const token = signJWT(id);
-  const user = db.prepare('SELECT id, name, email, role, avatar, bio, date_of_birth, phone, address, cover_photo FROM users WHERE id = ?').get(id) as object;
-  res.status(201).json({ token, user: { ...user, has_password: 1, must_change_password: 0 } });
+  const user = db.prepare(`SELECT ${PUBLIC_SELF_COLUMNS} FROM users WHERE id = ?`).get(id) as object;
+  res.status(201).json({
+    token,
+    user: { ...user, has_password: 1, must_change_password: 0, ...sessionFamilyFields(id, null) },
+  });
 }));
 
 router.post('/login', authLimiter, asyncHandler(async (req: Request, res: Response): Promise<void> => {
@@ -105,15 +111,20 @@ router.post('/login', authLimiter, asyncHandler(async (req: Request, res: Respon
     res.status(401).json({ error: 'Email hoặc mật khẩu không đúng' });
     return;
   }
-  // Phiên bản token lấy từ chính hàng vừa kiểm mật khẩu, không đọc lại DB (xem signJWT)
-  const token = signJWT(user.id, user.token_version);
-  const { password: _pw, token_version: _tv, password_set_by_other: _ps, ...safeUser } = user;
-  res.json({ token, user: { ...safeUser, ...passwordFlags(user) } });
+  // Mở lại gia đình dùng gần nhất (nếu còn là thành viên). Phiên bản token lấy từ chính hàng vừa
+  // kiểm mật khẩu, không đọc lại DB (xem signJWT)
+  const familyId = defaultFamilyOf(user.id)?.familyId ?? null;
+  const token = signJWT(user.id, user.token_version, undefined, familyId);
+  const {
+    password: _pw, token_version: _tv, password_set_by_other: _ps, role: _legacyRole,
+    is_server_admin: _sa, last_family_id: _lf, ...safeUser
+  } = user;
+  res.json({ token, user: { ...safeUser, ...passwordFlags(user), ...sessionFamilyFields(user.id, familyId) } });
 }));
 
 router.get('/me', verifyJWT, (req: AuthRequest, res: Response): void => {
   const row = db.prepare(
-    `SELECT id, name, email, role, avatar, bio, date_of_birth, phone, address, cover_photo, created_at,
+    `SELECT ${PUBLIC_SELF_COLUMNS}, created_at,
             password, password_set_by_other, google_id, facebook_id
      FROM users WHERE id = ?`
   ).get(req.userId) as ({
@@ -126,7 +137,26 @@ router.get('/me', verifyJWT, (req: AuthRequest, res: Response): void => {
   const { password: _pw, password_set_by_other: _ps, google_id, facebook_id, ...user } = row;
   // Nhà cung cấp đã nối với tài khoản: client cần để hiện đúng nút "Xác thực lại với …"
   const oauth_providers = [google_id && 'google', facebook_id && 'facebook'].filter(Boolean);
-  res.json({ ...user, ...passwordFlags(row), oauth_providers });
+  // family_id null = chưa có gia đình, hoặc vừa bị gỡ khỏi gia đình của phiên này: client đưa về
+  // màn hình chọn / tạo gia đình (danh sách `families` cho biết còn gia đình nào để chuyển sang).
+  const family = sessionFamilyFields(req.userId as string, currentFamily(req)?.familyId ?? null);
+  res.json({ ...user, ...passwordFlags(row), oauth_providers, ...family });
+});
+
+// POST /auth/switch-family — mở một gia đình khác mà mình là thành viên. Gia đình đang mở nằm
+// trong token nên đổi gia đình = nhận token mới; client thay token rồi tải lại dữ liệu.
+router.post('/switch-family', verifyJWT, (req: AuthRequest, res: Response): void => {
+  const userId = req.userId as string;
+  const familyId = req.body?.family_id;
+  // Không phân biệt "không tồn tại" với "không phải thành viên": không để dò ra id gia đình có thật
+  if (typeof familyId !== 'string' || !familyId || !isFamilyMember(familyId, userId)) {
+    res.status(404).json({ error: 'Không tìm thấy gia đình' });
+    return;
+  }
+  rememberFamily(userId, familyId);
+  // Giữ nguyên dấu xác thực lại (`ra`) của phiên: cùng một người, mốc thời gian không đổi
+  const token = signJWT(userId, undefined, req.tokenReauthAt, familyId);
+  res.json({ token, ...sessionFamilyFields(userId, familyId) });
 });
 
 // POST /auth/change-password — chủ tài khoản tự đổi mật khẩu. Đổi xong mọi phiên đăng nhập cũ
